@@ -49,6 +49,7 @@
 
 class BookmarkTree;
 class ColorRuleModel;
+class HotkeyManager;
 class LifespanEnforcer;
 class LifespanModel;
 class NotesModel;
@@ -126,6 +127,7 @@ private:
 	Applications::ApplicationModel m_applicationModel;
 	std::unique_ptr<ResourceLoader> m_resourceLoader;
 	ProcessManager m_processManager;
+	std::unique_ptr<HotkeyManager> m_hotkeyManager;
 	TabEvents m_tabEvents;
 	ShellBrowserEvents m_shellBrowserEvents;
 	NavigationEvents m_navigationEvents;

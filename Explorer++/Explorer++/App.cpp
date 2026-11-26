@@ -15,6 +15,7 @@
 #include "DriveEnumeratorImpl.h"
 #include "ExitCode.h"
 #include "FileSystemWatcher.h"
+#include "HotkeyManager.h"
 #include "JumpListHelper.h"
 #include "LanguageHelper.h"
 #include "LifespanEnforcer.h"
@@ -169,6 +170,8 @@ void App::SetUpSession()
 		PostQuitMessage(EXIT_CODE_NORMAL_EXISTING_PROCESS);
 		return;
 	}
+
+	m_hotkeyManager = std::make_unique<HotkeyManager>(&m_browserList);
 
 	SetUpAppServices();
 	SetupJumpListTasks(m_resourceLoader.get());

@@ -601,6 +601,9 @@
     <ClCompile Include="ProcessManager.cpp">
       <Filter>Core</Filter>
     </ClCompile>
+    <ClCompile Include="HotkeyManager.cpp">
+      <Filter>Core</Filter>
+    </ClCompile>
     <ClCompile Include="TestHelper.cpp">
       <Filter>Core</Filter>
     </ClCompile>
@@ -1681,6 +1684,9 @@
       <Filter>Config</Filter>
     </ClInclude>
     <ClInclude Include="ProcessManager.h">
+      <Filter>Core</Filter>
+    </ClInclude>
+    <ClInclude Include="HotkeyManager.h">
       <Filter>Core</Filter>
     </ClInclude>
     <ClInclude Include="TestHelper.h">

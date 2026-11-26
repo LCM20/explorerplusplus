@@ -1313,6 +1313,7 @@
     <ClCompile Include="HistoryMenu.cpp" />
     <ClCompile Include="AsyncIconFetcherImpl.cpp" />
     <ClCompile Include="HistoryTracker.cpp" />
+    <ClCompile Include="HotkeyManager.cpp" />
     <ClCompile Include="SearchTabsModel.cpp" />
     <ClCompile Include="ShellBrowser\ColumnHelper.cpp" />
     <ClCompile Include="ShellBrowser\NavigationEvents.cpp" />
@@ -1727,6 +1728,7 @@
     <ClInclude Include="HistoryMenu.h" />
     <ClInclude Include="AsyncIconFetcherImpl.h" />
     <ClInclude Include="HistoryTracker.h" />
+    <ClInclude Include="HotkeyManager.h" />
     <ClInclude Include="IconSet.h" />
     <ClInclude Include="ScopedBrowserCommandTarget.h" />
     <ClInclude Include="SearchTabsModel.h" />
