@@ -34,9 +34,15 @@ public:
 		const ShellBrowserEventScope &scope,
 		boost::signals2::connect_position position = boost::signals2::at_back);
 
+	// Signaled when the view mode changes.
+	boost::signals2::connection AddViewModeChangedObserver(const Signal::slot_type &observer,
+		const ShellBrowserEventScope &scope,
+		boost::signals2::connect_position position = boost::signals2::at_back);
+
 	void NotifyItemsChanged(const ShellBrowser *shellBrowser);
 	void NotifyDirectoryPropertiesChanged(const ShellBrowser *shellBrowser);
 	void NotifySelectionChanged(const ShellBrowser *shellBrowser);
+	void NotifyViewModeChanged(const ShellBrowser *shellBrowser);
 
 private:
 	static auto MakeFilteredObserver(const Signal::slot_type &observer,
@@ -56,4 +62,5 @@ private:
 	Signal m_itemsChangedSignal;
 	Signal m_directoryPropertiesChangedSignal;
 	Signal m_selectionChangedSignal;
+	Signal m_viewModeChangedSignal;
 };

@@ -97,9 +97,9 @@ HWND BrowserView::CreateBrowserWindow(const RECT &bounds)
 		browserWindowClassRegistered = true;
 	}
 
-	HWND hwnd = CreateWindow(WINDOW_CLASS_NAME, AppInfo::NAME, WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
-		CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, nullptr, nullptr, GetModuleHandle(nullptr),
-		nullptr);
+	HWND hwnd = CreateWindow(WINDOW_CLASS_NAME, AppInfo::NAME, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+		CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, nullptr, nullptr,
+		GetModuleHandle(nullptr), nullptr);
 	CHECK(hwnd);
 
 	WINDOWPLACEMENT placement = {};
@@ -129,7 +129,7 @@ ATOM BrowserView::RegisterBrowserWindowClass(HINSTANCE instance)
 	windowClass.hIconSm = static_cast<HICON>(LoadImage(instance, MAKEINTRESOURCE(IDI_MAIN),
 		IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
 	windowClass.hCursor = LoadCursor(nullptr, IDC_ARROW);
-	windowClass.hbrBackground = nullptr;
+	windowClass.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
 	windowClass.lpszMenuName = nullptr;
 	windowClass.lpszClassName = WINDOW_CLASS_NAME;
 	return RegisterClassEx(&windowClass);

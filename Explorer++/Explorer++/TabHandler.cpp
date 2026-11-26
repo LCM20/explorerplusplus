@@ -52,6 +52,10 @@ void Explorerplusplus::InitializeTabs()
 		std::bind_front(&Explorerplusplus::OnTabListViewSelectionChanged, this),
 		ShellBrowserEventScope::ForBrowser(*this), boost::signals2::at_front));
 
+	m_connections.push_back(m_shellBrowserEvents->AddViewModeChangedObserver(
+		[this](const ShellBrowser *) { UpdateLayout(); },
+		ShellBrowserEventScope::ForActiveShellBrowser(*this)));
+
 	auto updateLayoutObserverMethod = [this](BOOL newValue)
 	{
 		UNREFERENCED_PARAMETER(newValue);
@@ -198,6 +202,8 @@ void Explorerplusplus::OnTabSelected(const Tab &tab)
 	/* Show the new listview. */
 	ShowWindow(m_hActiveListView, SW_SHOW);
 	SetFocus(m_hActiveListView);
+
+	UpdateLayout();
 }
 
 void Explorerplusplus::ShowTabBar()

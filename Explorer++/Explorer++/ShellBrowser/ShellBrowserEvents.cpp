@@ -27,6 +27,13 @@ boost::signals2::connection ShellBrowserEvents::AddSelectionChangedObserver(
 	return m_selectionChangedSignal.connect(MakeFilteredObserver(observer, scope), position);
 }
 
+boost::signals2::connection ShellBrowserEvents::AddViewModeChangedObserver(
+	const Signal::slot_type &observer, const ShellBrowserEventScope &scope,
+	boost::signals2::connect_position position)
+{
+	return m_viewModeChangedSignal.connect(MakeFilteredObserver(observer, scope), position);
+}
+
 void ShellBrowserEvents::NotifyItemsChanged(const ShellBrowser *shellBrowser)
 {
 	m_itemsChangedSignal(shellBrowser);
@@ -40,4 +47,9 @@ void ShellBrowserEvents::NotifyDirectoryPropertiesChanged(const ShellBrowser *sh
 void ShellBrowserEvents::NotifySelectionChanged(const ShellBrowser *shellBrowser)
 {
 	m_selectionChangedSignal(shellBrowser);
+}
+
+void ShellBrowserEvents::NotifyViewModeChanged(const ShellBrowser *shellBrowser)
+{
+	m_viewModeChangedSignal(shellBrowser);
 }

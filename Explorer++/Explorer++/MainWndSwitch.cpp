@@ -129,6 +129,22 @@ LRESULT Explorerplusplus::WindowProcedure(HWND hwnd, UINT msg, WPARAM wParam, LP
 		OnSize(static_cast<UINT>(wParam));
 		return 0;
 
+	case WM_GETMINMAXINFO:
+	{
+		int minHeight = GetListModeMinTrackHeight();
+
+		if (minHeight > 0)
+		{
+			auto *minMaxInfo = reinterpret_cast<MINMAXINFO *>(lParam);
+
+			if (minHeight > minMaxInfo->ptMinTrackSize.y)
+			{
+				minMaxInfo->ptMinTrackSize.y = minHeight;
+			}
+		}
+	}
+	break;
+
 	case WM_ENDSESSION:
 		if (wParam)
 		{

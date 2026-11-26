@@ -46,6 +46,101 @@
 #include <wil/resource.h>
 #include <algorithm>
 
+namespace
+{
+
+constexpr int LIST_VIEW_ITEMS_PER_COLUMN = 30;
+
+int CountRowsInFirstColumn(HWND listView, int itemCount)
+{
+	RECT firstRect;
+	ListView_GetItemRect(listView, 0, &firstRect, LVIR_BOUNDS);
+
+	for (int i = 1; i < itemCount; i++)
+	{
+		RECT rect;
+		ListView_GetItemRect(listView, i, &rect, LVIR_BOUNDS);
+
+		if (rect.left != firstRect.left)
+		{
+			return i;
+		}
+	}
+
+	return itemCount;
+}
+
+// In list mode, the standard control wraps items into a new column once the client height is
+// exhausted. Capping the height at a fixed number of rows makes every column hold exactly that
+// many items. The row height the control uses for wrapping can differ from the rendered row
+// height (observed at non-96 DPI), so the height is calibrated against the actual layout.
+int CapListModeListViewHeight(HWND listView, int availableHeight)
+{
+	int itemCount = ListView_GetItemCount(listView);
+
+	if (itemCount == 0)
+	{
+		return availableHeight;
+	}
+
+	RECT itemRect;
+
+	if (!ListView_GetItemRect(listView, 0, &itemRect, LVIR_BOUNDS))
+	{
+		return availableHeight;
+	}
+
+	int itemHeight = itemRect.bottom - itemRect.top;
+
+	if (itemHeight <= 0)
+	{
+		return availableHeight;
+	}
+
+	RECT windowRect;
+	RECT clientRect;
+	GetWindowRect(listView, &windowRect);
+	GetClientRect(listView, &clientRect);
+	int nonClientHeight = GetRectHeight(&windowRect) - GetRectHeight(&clientRect);
+	int windowWidth = GetRectWidth(&windowRect);
+
+	int height = std::min(availableHeight,
+		static_cast<int>(itemRect.top) + LIST_VIEW_ITEMS_PER_COLUMN * itemHeight + nonClientHeight);
+
+	if (itemCount <= LIST_VIEW_ITEMS_PER_COLUMN)
+	{
+		return height;
+	}
+
+	for (int attempt = 0; attempt < 5; attempt++)
+	{
+		SetWindowPos(listView, nullptr, 0, 0, windowWidth, height,
+			SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+
+		int rows = CountRowsInFirstColumn(listView, itemCount);
+
+		if (rows == LIST_VIEW_ITEMS_PER_COLUMN)
+		{
+			break;
+		}
+
+		int newHeight =
+			nonClientHeight + MulDiv(height - nonClientHeight, LIST_VIEW_ITEMS_PER_COLUMN, rows);
+		newHeight = std::min(newHeight, availableHeight);
+
+		if (newHeight == height)
+		{
+			break;
+		}
+
+		height = newHeight;
+	}
+
+	return height;
+}
+
+} // namespace
+
 void Explorerplusplus::OpenDefaultItem(OpenFolderDisposition openFolderDisposition)
 {
 	OpenItem(m_config->defaultTabDirectory, openFolderDisposition);
@@ -460,6 +555,12 @@ void Explorerplusplus::UpdateLayout()
 			height -= tabWindowHeight;
 		}
 
+		if (GetActivePane()->GetTabBar()->IsTabSelected(*tab)
+			&& tab->GetShellBrowserImpl()->GetViewMode() == ViewMode::List)
+		{
+			height = CapListModeListViewHeight(tab->GetShellBrowserImpl()->GetListView(), height);
+		}
+
 		SetWindowPos(tab->GetShellBrowserImpl()->GetListView(), NULL, indentLeft, indentTop, width,
 			height, showFlags);
 	}
@@ -477,6 +578,83 @@ void Explorerplusplus::UpdateLayout()
 
 	auto res = RedrawWindow(m_hwnd, nullptr, nullptr, RDW_ALLCHILDREN | RDW_UPDATENOW);
 	CHECK(res);
+}
+
+// Minimum window track height that still leaves room for a full 30-row column in list mode.
+// The rendered row pitch is used (it is >= the control's internal wrap unit), so this is a
+// conservative lower bound; the height cap then converges the column to exactly 30 rows.
+int Explorerplusplus::GetListModeMinTrackHeight()
+{
+	if (GetLifecycleState() != LifecycleState::Main)
+	{
+		return 0;
+	}
+
+	auto *tabBar = GetActivePane()->GetTabBar();
+
+	if (tabBar->GetAllTabs().empty())
+	{
+		return 0;
+	}
+
+	Tab &tab = tabBar->GetSelectedTab();
+
+	if (tab.GetShellBrowserImpl()->GetViewMode() != ViewMode::List)
+	{
+		return 0;
+	}
+
+	HWND listView = tab.GetShellBrowserImpl()->GetListView();
+	int rowPitch = HIWORD(ListView_GetItemSpacing(listView, FALSE));
+
+	if (rowPitch <= 0)
+	{
+		return 0;
+	}
+
+	RECT listViewWindowRect;
+	RECT listViewClientRect;
+	GetWindowRect(listView, &listViewWindowRect);
+	GetClientRect(listView, &listViewClientRect);
+	int listViewNonClientHeight =
+		GetRectHeight(&listViewWindowRect) - GetRectHeight(&listViewClientRect);
+	int minListHeight = LIST_VIEW_ITEMS_PER_COLUMN * rowPitch + listViewNonClientHeight;
+
+	int chromeHeight = m_view.GetMainRebarView()->GetHeight();
+
+	RECT displayRect = { 0, 0, 0, 0 };
+	TabCtrl_AdjustRect(tabBar->GetHWND(), true, &displayRect);
+	int tabWindowHeight = std::abs(displayRect.top);
+
+	if (m_bShowTabBar && !m_config->showTabBarAtBottom.get())
+	{
+		chromeHeight += tabWindowHeight;
+	}
+
+	if (m_config->showStatusBar.get())
+	{
+		RECT statusBarRect;
+		GetWindowRect(m_statusBar->GetView()->GetHWND(), &statusBarRect);
+		chromeHeight += GetRectHeight(&statusBarRect);
+	}
+
+	if (m_config->showDisplayWindow.get() && !m_config->displayWindowVertical.get())
+	{
+		chromeHeight += m_displayWindowHeight;
+	}
+
+	if (m_bShowTabBar && m_config->showTabBarAtBottom.get())
+	{
+		chromeHeight += tabWindowHeight;
+	}
+
+	RECT mainWindowRect;
+	RECT mainClientrect;
+	GetWindowRect(m_hwnd, &mainWindowRect);
+	GetClientRect(m_hwnd, &mainClientrect);
+	int mainNonClientHeight = GetRectHeight(&mainWindowRect) - GetRectHeight(&mainClientrect);
+
+	return chromeHeight + minListHeight + mainNonClientHeight;
 }
 
 void Explorerplusplus::OnDisplayWindowResized(WPARAM wParam)
@@ -614,6 +792,14 @@ void Explorerplusplus::OnDirectoryContentsChanged(const ShellBrowser *shellBrows
 {
 	const auto *tab = shellBrowser->GetTab();
 	UpdateDisplayWindow(*tab);
+
+	// The list-mode height cap is measured from the first item, so it can only be applied once
+	// items exist.
+	if (GetActivePane()->GetTabBar()->IsTabSelected(*tab)
+		&& shellBrowser->GetViewMode() == ViewMode::List)
+	{
+		UpdateLayout();
+	}
 }
 
 void Explorerplusplus::OnCloneWindow()
