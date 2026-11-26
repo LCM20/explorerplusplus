@@ -212,7 +212,14 @@ LRESULT Explorerplusplus::HandleMenuOrToolbarButtonOrAccelerator(HWND hwnd, UINT
 		break;
 
 	case ToUnderlying(MainToolbarButtonId::CopyItemPath):
-		m_commandController.ExecuteCommand(IDM_FILE_COPYITEMPATH);
+		if (m_commandController.IsCommandEnabled(IDM_FILE_COPYITEMPATH))
+		{
+			m_commandController.ExecuteCommand(IDM_FILE_COPYITEMPATH);
+		}
+		else
+		{
+			m_commandController.ExecuteCommand(IDM_FILE_COPYFOLDERPATH);
+		}
 		break;
 
 	case IDM_FILE_COPYFOLDERPATH:

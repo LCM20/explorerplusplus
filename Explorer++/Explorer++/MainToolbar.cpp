@@ -639,8 +639,9 @@ void MainToolbar::UpdateToolbarButtonStates()
 	EnableButton(MainToolbarButtonId::Up, browserController->IsCommandEnabled(IDM_GO_UP));
 	EnableButton(MainToolbarButtonId::Cut, browserController->IsCommandEnabled(IDM_EDIT_CUT));
 	EnableButton(MainToolbarButtonId::Copy, browserController->IsCommandEnabled(IDM_EDIT_COPY));
-	EnableButton(MainToolbarButtonId::CopyItemPath,
-		browserController->IsCommandEnabled(IDM_FILE_COPYITEMPATH));
+	// When no items are selected, clicking this button copies the current folder's path instead,
+	// so it's always enabled.
+	EnableButton(MainToolbarButtonId::CopyItemPath, true);
 	EnableButton(MainToolbarButtonId::MoveTo,
 		browserController->IsCommandEnabled(IDM_EDIT_MOVETOFOLDER));
 	EnableButton(MainToolbarButtonId::CopyTo,
