@@ -61,7 +61,7 @@ struct GlobalFolderSettings
 
 struct FolderSettings
 {
-	SortMode sortMode = SortMode::Name;
+	SortMode sortMode = SortMode::Created;
 	SortMode groupMode = SortMode::Name;
 	ViewMode viewMode = ViewMode::Icons;
 	bool autoArrangeEnabled = true;
