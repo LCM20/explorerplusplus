@@ -4,6 +4,7 @@
 
 #include "stdafx.h"
 #include "LifespanOverviewDialog.h"
+#include "LifespanEnforcer.h"
 #include "LifespanHelper.h"
 #include "MainResource.h"
 #include "ResourceLoader.h"
@@ -74,6 +75,8 @@ std::vector<ResizableDialogControl> LifespanOverviewDialog::GetResizableControls
 	std::vector<ResizableDialogControl> controls;
 	controls.emplace_back(GetDlgItem(m_hDlg, IDC_LIFESPAN_LISTVIEW), MovingType::None,
 		SizingType::Both);
+	controls.emplace_back(GetDlgItem(m_hDlg, IDC_LIFESPAN_BUTTON_VIEW_LOG), MovingType::Vertical,
+		SizingType::None);
 	controls.emplace_back(GetDlgItem(m_hDlg, IDC_LIFESPAN_BUTTON_EDIT), MovingType::Both,
 		SizingType::None);
 	controls.emplace_back(GetDlgItem(m_hDlg, IDC_LIFESPAN_BUTTON_CANCEL), MovingType::Both,
@@ -94,6 +97,10 @@ INT_PTR LifespanOverviewDialog::OnCommand(WPARAM wParam, LPARAM lParam)
 
 	case IDC_LIFESPAN_BUTTON_CANCEL:
 		OnCancelLifespan();
+		break;
+
+	case IDC_LIFESPAN_BUTTON_VIEW_LOG:
+		OnViewDeletionLog();
 		break;
 
 	case IDOK:
@@ -292,4 +299,18 @@ void LifespanOverviewDialog::OnCancelLifespan()
 	}
 
 	m_shellBrowser->RefreshLifespanColumn();
+}
+
+void LifespanOverviewDialog::OnViewDeletionLog()
+{
+	auto logPath = LifespanEnforcer::GetDeletionLogPath();
+
+	if (!std::filesystem::exists(logPath))
+	{
+		MessageBox(m_hDlg, m_resourceLoader->LoadString(IDS_LIFESPAN_DELETION_LOG_EMPTY).c_str(),
+			m_resourceLoader->LoadString(IDS_LIFESPAN_TITLE).c_str(), MB_ICONINFORMATION | MB_OK);
+		return;
+	}
+
+	ShellExecute(m_hDlg, L"open", logPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }

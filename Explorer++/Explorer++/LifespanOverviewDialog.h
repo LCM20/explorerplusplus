@@ -38,6 +38,7 @@ private:
 	void OnItemActivated(const LifespanEntry &lifespanEntry);
 	void OnEditLifespan();
 	void OnCancelLifespan();
+	void OnViewDeletionLog();
 
 	LifespanModel *m_lifespanModel;
 	ShellBrowserImpl *m_shellBrowser;

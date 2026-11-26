@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <string>
+
 class AppServices;
 
 // Periodically checks the set of lifespans and moves any items whose lifespan has expired to the
@@ -14,6 +16,8 @@ public:
 	LifespanEnforcer(AppServices *appServices);
 
 	void CheckForExpiredItems();
+
+	static std::wstring GetDeletionLogPath();
 
 private:
 	HWND MaybeGetOwnerWindow() const;

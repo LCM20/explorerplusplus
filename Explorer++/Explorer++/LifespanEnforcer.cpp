@@ -23,13 +23,6 @@ namespace
 // written to the same directory as the configuration file, so that it's easy to locate.
 constexpr wchar_t DELETION_LOG_FILENAME[] = L"lifespan-deletions.log";
 
-std::wstring GetDeletionLogPath()
-{
-	std::filesystem::path path(Storage::GetConfigFilePath());
-	path.replace_filename(DELETION_LOG_FILENAME);
-	return path.wstring();
-}
-
 // Returns the current local time in a sortable, human-readable form (e.g. "2026-11-17 23:46:14").
 std::wstring GetCurrentTimeString()
 {
@@ -45,7 +38,7 @@ std::wstring GetCurrentTimeString()
 // if the application subsequently crashes.
 void AppendLogLine(const std::wstring &message)
 {
-	std::ofstream file(std::filesystem::path(GetDeletionLogPath()),
+	std::ofstream file(std::filesystem::path(LifespanEnforcer::GetDeletionLogPath()),
 		std::ios::binary | std::ios::app);
 
 	if (!file.is_open())
@@ -94,6 +87,13 @@ void LogDeletionResult(const std::wstring &path, HRESULT result)
 
 LifespanEnforcer::LifespanEnforcer(AppServices *appServices) : m_appServices(appServices)
 {
+}
+
+std::wstring LifespanEnforcer::GetDeletionLogPath()
+{
+	std::filesystem::path path(Storage::GetConfigFilePath());
+	path.replace_filename(DELETION_LOG_FILENAME);
+	return path.wstring();
 }
 
 void LifespanEnforcer::CheckForExpiredItems()
