@@ -581,8 +581,9 @@ void Explorerplusplus::UpdateLayout()
 }
 
 // Minimum window track height that still leaves room for a full 30-row column in list mode.
-// The rendered row pitch is used (it is >= the control's internal wrap unit), so this is a
-// conservative lower bound; the height cap then converges the column to exactly 30 rows.
+// The rendered row pitch is used plus a two-row margin: the control's internal wrap unit can
+// differ from (and exceed) the rendered pitch, so the margin guarantees at least 30 rows fit;
+// the height cap then converges the column to exactly 30 rows.
 int Explorerplusplus::GetListModeMinTrackHeight()
 {
 	if (GetLifecycleState() != LifecycleState::Main)
@@ -605,7 +606,18 @@ int Explorerplusplus::GetListModeMinTrackHeight()
 	}
 
 	HWND listView = tab.GetShellBrowserImpl()->GetListView();
-	int rowPitch = HIWORD(ListView_GetItemSpacing(listView, FALSE));
+	int rowPitch = 0;
+	RECT itemRect;
+
+	if (ListView_GetItemRect(listView, 0, &itemRect, LVIR_BOUNDS))
+	{
+		rowPitch = itemRect.bottom - itemRect.top;
+	}
+
+	if (rowPitch <= 0)
+	{
+		rowPitch = HIWORD(ListView_GetItemSpacing(listView, TRUE));
+	}
 
 	if (rowPitch <= 0)
 	{
@@ -618,7 +630,8 @@ int Explorerplusplus::GetListModeMinTrackHeight()
 	GetClientRect(listView, &listViewClientRect);
 	int listViewNonClientHeight =
 		GetRectHeight(&listViewWindowRect) - GetRectHeight(&listViewClientRect);
-	int minListHeight = LIST_VIEW_ITEMS_PER_COLUMN * rowPitch + listViewNonClientHeight;
+	int minListHeight =
+		(LIST_VIEW_ITEMS_PER_COLUMN + 2) * rowPitch + listViewNonClientHeight;
 
 	int chromeHeight = m_view.GetMainRebarView()->GetHeight();
 
