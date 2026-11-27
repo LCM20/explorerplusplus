@@ -104,6 +104,7 @@ private:
 	// update runs outside the current call stack (a rebuild can itself be triggered by a layout
 	// update resizing the container).
 	static constexpr UINT WM_APP_ROWS_UPDATED = WM_APP + 1;
+	static constexpr UINT WM_APP_REBUILD_REQUEST = WM_APP + 2;
 
 	// When dragging a tab, the tab will typically be moved if the cursor moves outside the
 	// left/right edges of the tab.
@@ -244,6 +245,10 @@ private:
 	int m_rowHeight = 0;
 	std::optional<int> m_selectedIndex;
 	HIMAGELIST m_imageList = nullptr;
+
+	// The container window class relies on DefWindowProc, which doesn't handle WM_SETFONT /
+	// WM_GETFONT, so the font assigned by MainFontSetter is stored here explicitly.
+	HFONT m_font = nullptr;
 	TabViewDelegate *m_delegate = nullptr;
 	MainFontSetter m_fontSetter;
 	int m_horizontalPadding = 0;
@@ -261,4 +266,11 @@ private:
 	std::optional<int> m_middleClickItemIndex;
 
 	std::optional<int> m_hotItemIndex;
+
+	// RebuildRows can be re-entered (e.g. an asynchronous icon fetch completing via a cross-thread
+	// SendMessage that gets processed inside the synchronous repaint at the end of a rebuild).
+	// Nested rebuilds would mutate m_rows while the outer rebuild is iterating it, so they are
+	// deferred to a posted message instead.
+	bool m_rebuilding = false;
+	std::vector<TabViewItem *> m_pendingTabUpdates;
 };

@@ -25,6 +25,11 @@ MainFontSetter::MainFontSetter(HWND hwnd, const Config *config,
 
 MainFontSetter::~MainFontSetter() = default;
 
+void MainFontSetter::RefreshFont()
+{
+	UpdateFont();
+}
+
 void MainFontSetter::SubclassWindowForDpiChanges()
 {
 	m_windowSubclasses.push_back(

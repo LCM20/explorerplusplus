@@ -4,6 +4,7 @@
 
 #include "stdafx.h"
 #include "ShellBrowserImpl.h"
+#include "ShellBrowserEvents.h"
 #include "ColumnDataRetrieval.h"
 #include "Config.h"
 #include "DocumentServiceProvider.h"
@@ -493,6 +494,11 @@ void ShellBrowserImpl::AddNavigationItems(const NavigationRequest *request,
 
 	/* Set the focus back to the first item. */
 	ListView_SetItemState(m_listView, 0, LVIS_FOCUSED, LVIS_FOCUSED);
+
+	// The initial population doesn't go through the modification/filter paths that notify items
+	// changed, so observers (e.g. the list-mode height cap, which needs items to measure) would
+	// otherwise only run on some later event. Notify here so layout is correct immediately.
+	m_shellBrowserEvents->NotifyItemsChanged(this);
 }
 
 std::vector<ShellBrowserImpl::ItemInfo_t> ShellBrowserImpl::GetItemInformationFromPidls(

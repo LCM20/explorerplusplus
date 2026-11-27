@@ -20,6 +20,21 @@
 #include "../Helper/WindowSubclass.h"
 #include <wil/resource.h>
 #include <windowsx.h>
+#include <algorithm>
+
+namespace
+{
+
+// The tab strip uses a larger font than the default system font (9pt) so that tab titles are
+// easier to read.
+LOGFONT GetTabStripDefaultFont()
+{
+	auto font = GetDefaultSystemFontForDefaultDpi();
+	font.lfHeight = MulDiv(font.lfHeight, 10, 9);
+	return font;
+}
+
+} // namespace
 
 void TabViewItem::SetParent(TabView *parent)
 {
@@ -79,7 +94,7 @@ TabView::TabView(ViewBase *parent, DWORD style, const ThemeManager *themeManager
 	m_themeManager(themeManager),
 	m_resourceLoader(resourceLoader),
 	m_config(config),
-	m_fontSetter(GetHWND(), config, GetDefaultSystemFontForDefaultDpi())
+	m_fontSetter(GetHWND(), config, GetTabStripDefaultFont())
 {
 	UNREFERENCED_PARAMETER(style);
 
@@ -97,6 +112,10 @@ TabView::TabView(ViewBase *parent, DWORD style, const ThemeManager *themeManager
 		std::bind_front(&TabView::ParentWndProc, this)));
 
 	m_fontSetter.fontUpdatedSignal.AddObserver(std::bind_front(&TabView::OnFontUpdated, this));
+
+	// The initial WM_SETFONT from MainFontSetter's constructor ran before this window's subclass
+	// (which stores the font) was installed, so re-apply it now that the font can be received.
+	m_fontSetter.RefreshFont();
 }
 
 TabView::~TabView() = default;
@@ -143,7 +162,8 @@ HWND TabView::CreateRow()
 
 	if (tooltipControl)
 	{
-		row.tooltipFontSetter = std::make_unique<MainFontSetter>(tooltipControl, m_config);
+		row.tooltipFontSetter =
+			std::make_unique<MainFontSetter>(tooltipControl, m_config, GetTabStripDefaultFont());
 	}
 
 	SendMessage(hwnd, WM_SETFONT, SendMessage(GetHWND(), WM_GETFONT, 0, 0), TRUE);
@@ -189,6 +209,21 @@ int TabView::AddTab(std::unique_ptr<TabViewItem> tabItem, int index)
 
 void TabView::UpdateTab(const TabViewItem *tabItem)
 {
+	if (m_rebuilding)
+	{
+		// Applying the update now would modify rows that the in-progress rebuild is iterating.
+		// Queue it and apply once the rebuild finishes.
+		auto *item = const_cast<TabViewItem *>(tabItem);
+
+		if (std::find(m_pendingTabUpdates.begin(), m_pendingTabUpdates.end(), item)
+			== m_pendingTabUpdates.end())
+		{
+			m_pendingTabUpdates.push_back(item);
+		}
+
+		return;
+	}
+
 	int index = GetIndexOfTabItem(tabItem);
 
 	auto originalIconIndex = MaybeGetTabIconIndex(index);
@@ -439,6 +474,16 @@ int TabView::GetTabStripHeight() const
 
 void TabView::RebuildRows()
 {
+	if (m_rebuilding)
+	{
+		// A nested rebuild (e.g. from a message processed inside the synchronous repaint below)
+		// would mutate m_rows mid-iteration. Defer it instead.
+		PostMessage(GetHWND(), WM_APP_REBUILD_REQUEST, 0, 0);
+		return;
+	}
+
+	m_rebuilding = true;
+
 	// Gather the current item data (keyed by tab item) so that text and image indices are
 	// preserved across the rebuild, rather than being re-derived from the tab items.
 	std::unordered_map<TabViewItem *, TabItemData> itemData;
@@ -546,11 +591,40 @@ void TabView::RebuildRows()
 	ApplySelectionToRows();
 
 	SendMessage(GetHWND(), WM_SETREDRAW, TRUE, 0);
-	RedrawWindow(GetHWND(), nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+	// Asynchronous invalidate only: a synchronous repaint here would process foreign messages
+	// (e.g. cross-thread icon-fetch completions) inside the rebuild, re-entering tab mutation.
+	RedrawWindow(GetHWND(), nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+
+	m_rebuilding = false;
 
 	if (numRows != previousNumRows)
 	{
 		PostMessage(GetHWND(), WM_APP_ROWS_UPDATED, 0, 0);
+	}
+
+	if (!m_pendingTabUpdates.empty())
+	{
+		auto pending = std::move(m_pendingTabUpdates);
+		m_pendingTabUpdates.clear();
+
+		for (auto *item : pending)
+		{
+			bool stillPresent = false;
+
+			for (const auto &tab : m_tabs)
+			{
+				if (tab.get() == item)
+				{
+					stillPresent = true;
+					break;
+				}
+			}
+
+			if (stillPresent)
+			{
+				UpdateTab(item);
+			}
+		}
 	}
 }
 
@@ -718,12 +792,26 @@ LRESULT TabView::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 		break;
 	}
 
+	case WM_SETFONT:
+		// DefWindowProc doesn't handle WM_SETFONT / WM_GETFONT, so the font has to be stored here.
+		// MainFontSetter fires fontUpdatedSignal after sending this message, which propagates the
+		// font to the rows and rebuilds them.
+		m_font = reinterpret_cast<HFONT>(wParam);
+		return 0;
+
+	case WM_GETFONT:
+		return reinterpret_cast<LRESULT>(m_font);
+
 	case WM_SIZE:
 		RebuildRows();
 		break;
 
 	case WM_APP_ROWS_UPDATED:
 		sizeUpdatedSignal.m_signal();
+		break;
+
+	case WM_APP_REBUILD_REQUEST:
+		RebuildRows();
 		break;
 
 	case WM_DPICHANGED_AFTERPARENT:

@@ -21,6 +21,10 @@ public:
 		std::optional<LOGFONT> defaultFontAt96Dpi = std::nullopt);
 	~MainFontSetter();
 
+	// Re-applies the current font to the window. Useful when the window's ability to receive
+	// WM_SETFONT only becomes available after construction (e.g. once a subclass is installed).
+	void RefreshFont();
+
 	// Signals
 	SignalWrapper<MainFontSetter, void()> fontUpdatedSignal;
 

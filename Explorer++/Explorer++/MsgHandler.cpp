@@ -377,14 +377,16 @@ void Explorerplusplus::UpdateLayout()
 		return;
 	}
 
-#if DCHECK_IS_ON()
-	// When updating the size of a control below (e.g. the main rebar control), it's possible that
-	// another layout may be requested. That layout, however, shouldn't occur in the middle of an
-	// existing layout operation, but should instead be scheduled to run at a future point.
-	DCHECK(!m_performingLayout);
+	if (m_performingLayout)
+	{
+		// A nested layout request (e.g. from a notification processed while a control is being
+		// resized below) must not re-enter the layout; coalesce it into a posted layout instead.
+		ScheduleUpdateLayout(m_weakPtrFactory.GetWeakPtr(), m_appServices->GetRuntime());
+		return;
+	}
+
 	m_performingLayout = true;
 	auto resetPerformingLayout = wil::scope_exit([this]() { m_performingLayout = false; });
-#endif
 
 	RECT mainWindowRect;
 	GetClientRect(m_hwnd, &mainWindowRect);
@@ -572,7 +574,32 @@ void Explorerplusplus::UpdateLayout()
 		mainWindowHeight - GetRectHeight(&statusBarRect), mainWindowWidth,
 		GetRectHeight(&statusBarRect), statusBarShowFlags);
 
-	auto res = RedrawWindow(m_hwnd, nullptr, nullptr, RDW_ALLCHILDREN | RDW_UPDATENOW);
+	// Re-assert the list-mode minimum window height once items exist. At startup the track-size
+	// clamp runs before the list has items (no row pitch to measure), so a restored window can be
+	// too short for 30 rows and nothing revisits it later.
+	int minHeight = GetListModeMinTrackHeight();
+
+	if (minHeight > 0)
+	{
+		RECT windowRect;
+		GetWindowRect(m_hwnd, &windowRect);
+		int currentHeight = GetRectHeight(&windowRect);
+
+		if (currentHeight < minHeight)
+		{
+			RECT workArea = {};
+			SystemParametersInfo(SPI_GETWORKAREA, 0, &workArea, 0);
+			int targetHeight = std::min(minHeight, GetRectHeight(&workArea));
+
+			if (currentHeight < targetHeight)
+			{
+				SetWindowPos(m_hwnd, nullptr, 0, 0, GetRectWidth(&windowRect), targetHeight,
+					SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+			}
+		}
+	}
+
+	auto res = RedrawWindow(m_hwnd, nullptr, nullptr, RDW_ALLCHILDREN);
 	CHECK(res);
 }
 

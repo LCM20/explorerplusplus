@@ -288,9 +288,7 @@ private:
 	// Undo support.
 	FileActionHandler m_fileActionHandler;
 
-#if DCHECK_IS_ON()
 	bool m_performingLayout = false;
-#endif
 
 	std::unique_ptr<StatusBar> m_statusBar;
 
