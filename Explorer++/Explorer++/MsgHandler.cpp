@@ -438,11 +438,7 @@ void Explorerplusplus::UpdateLayout()
 		indentLeft = m_treeViewWidth;
 	}
 
-	// Since the display area is indicated to start at (0, 0), displayRect.top will contain the
-	// height of the tab control above the display area.
-	RECT displayRect = { 0, 0, 0, 0 };
-	TabCtrl_AdjustRect(GetActivePane()->GetTabBar()->GetHWND(), true, &displayRect);
-	int tabWindowHeight = std::abs(displayRect.top);
+	int tabWindowHeight = GetActivePane()->GetTabBar()->GetView()->GetTabStripHeight();
 
 	indentTop = indentRebar;
 
@@ -635,9 +631,7 @@ int Explorerplusplus::GetListModeMinTrackHeight()
 
 	int chromeHeight = m_view.GetMainRebarView()->GetHeight();
 
-	RECT displayRect = { 0, 0, 0, 0 };
-	TabCtrl_AdjustRect(tabBar->GetHWND(), true, &displayRect);
-	int tabWindowHeight = std::abs(displayRect.top);
+	int tabWindowHeight = tabBar->GetView()->GetTabStripHeight();
 
 	if (m_bShowTabBar && !m_config->showTabBarAtBottom.get())
 	{

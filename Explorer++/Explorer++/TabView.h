@@ -13,6 +13,8 @@
 #include <CommCtrl.h>
 #include <memory>
 #include <optional>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 class ColorProvider;
@@ -54,6 +56,9 @@ private:
 };
 
 // Designed to act as a base class for a tab control. Doesn't actually add any tabs on its own.
+//
+// The view is a container window that hosts one single-row tab control per row. Row membership is
+// managed here (rather than by a multiline tab control), so selecting a tab never reorders rows.
 class TabView : public ViewBase, private boost::noncopyable
 {
 public:
@@ -82,11 +87,23 @@ public:
 	void SetImageList(HIMAGELIST imageList);
 	void Scroll(ScrollDirection direction);
 
+	// Total height of the tab strip (all rows).
+	int GetTabStripHeight() const;
+
+	std::optional<int> MaybeGetIndexOfTabAtPoint(const POINT &pt) const;
+
 	// Signals
 	SignalWrapper<TabView, void()> sizeUpdatedSignal;
 
 private:
 	friend class TabViewTestApi;
+
+	static constexpr wchar_t CLASS_NAME[] = L"Explorer++TabViewContainerClass";
+
+	// Posted to the container when a rebuild changes the row count, so that the resulting layout
+	// update runs outside the current call stack (a rebuild can itself be triggered by a layout
+	// update resizing the container).
+	static constexpr UINT WM_APP_ROWS_UPDATED = WM_APP + 1;
 
 	// When dragging a tab, the tab will typically be moved if the cursor moves outside the
 	// left/right edges of the tab.
@@ -157,11 +174,40 @@ private:
 		RECT text;
 	};
 
+	// Each row is a single-row tab control. Rows hold contiguous ranges of the global tab order.
+	struct TabRow
+	{
+		HWND hwnd = nullptr;
+		int startIndex = 0;
+		int numTabs = 0;
+		std::unique_ptr<MainFontSetter> tooltipFontSetter;
+	};
+
+	struct TabItemData
+	{
+		std::wstring text;
+		int image;
+	};
+
+	static HWND CreateContainer(ViewBase *parent);
+	static ATOM RegisterContainerClass();
+	HWND CreateRow();
+	void RebuildRows();
+	void InsertTabItem(HWND rowHwnd, int localIndex, int globalIndex,
+		const std::unordered_map<TabViewItem *, TabItemData> &itemData);
+	void ApplySelectionToRows();
+	void InvalidateRows();
+	TabRow *RowForHwnd(HWND hwnd);
+	TabRow *RowForIndex(int index);
+	const TabRow *RowForIndex(int index) const;
+	int RowIndexForHwnd(HWND hwnd) const;
+
 	int GetIndexOfTabItem(const TabViewItem *tabItem) const;
 	std::optional<int> MaybeGetTabIconIndex(int index) const;
 	void MaybeRemoveIcon(int iconIndex);
 
 	LRESULT WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+	LRESULT RowWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 	LRESULT ParentWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 	void OnMouseWheel(HWND hwnd, int xPos, int yPos, int delta, UINT keys);
 	bool OnLeftButtonDown(const POINT &pt);
@@ -178,23 +224,30 @@ private:
 	void OnRightButtonUp(const POINT &pt, UINT keysDown);
 	void UpdateDpiDependentResources();
 	void OnPaint();
+	void OnRowPaint(HWND rowHwnd);
 	void Paint(HDC hdc, const RECT &paintRect);
-	void DrawTab(HDC hdc, int index);
+	void PaintInternal(HDC hdc, const RECT &paintRect, HWND backgroundSource, int originY,
+		bool drawBottomBorder);
+	void DrawTab(HDC hdc, int index, int originY);
 	TabContentLayout GetTabContentLayout(int index) const;
-	void OnGetDispInfo(NMTTDISPINFO *dispInfo);
+	void OnGetDispInfo(NMTTDISPINFO *dispInfo, int globalIndex);
 	void OnSelectionChanged();
 	bool IsValidIndex(int index) const;
 	RECT GetTabRect(int index) const;
-	std::optional<int> MaybeGetIndexOfTabAtPoint(const POINT &pt) const;
 	void OnFontUpdated();
 
 	const ThemeManager *const m_themeManager;
 	const ResourceLoader *const m_resourceLoader;
+	const Config *const m_config;
 	std::vector<std::unique_ptr<TabViewItem>> m_tabs;
+	std::vector<TabRow> m_rows;
+	int m_rowHeight = 0;
+	std::optional<int> m_selectedIndex;
+	HIMAGELIST m_imageList = nullptr;
 	TabViewDelegate *m_delegate = nullptr;
 	MainFontSetter m_fontSetter;
-	std::unique_ptr<MainFontSetter> m_tooltipFontSetter;
-	int m_horizontalPadding;
+	int m_horizontalPadding = 0;
+	int m_verticalPadding = 0;
 
 	// This will only be set after the left mouse button has gone down on a tab, but before a drag
 	// has been initiated.

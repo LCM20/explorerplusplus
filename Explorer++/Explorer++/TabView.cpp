@@ -75,19 +75,21 @@ void TabViewItem::NotifyParentOfUpdate() const
 
 TabView::TabView(ViewBase *parent, DWORD style, const ThemeManager *themeManager,
 	const Config *config, const ResourceLoader *resourceLoader) :
-	ViewBase(CreateTabControl(parent->GetHWND(), style)),
+	ViewBase(CreateContainer(parent)),
 	m_themeManager(themeManager),
 	m_resourceLoader(resourceLoader),
+	m_config(config),
 	m_fontSetter(GetHWND(), config, GetDefaultSystemFontForDefaultDpi())
 {
-	auto tooltipControl = TabCtrl_GetToolTips(GetHWND());
-
-	if (tooltipControl)
-	{
-		m_tooltipFontSetter = std::make_unique<MainFontSetter>(tooltipControl, config);
-	}
+	UNREFERENCED_PARAMETER(style);
 
 	UpdateDpiDependentResources();
+
+	CreateRow();
+
+	RECT displayRect = { 0, 0, 0, 0 };
+	TabCtrl_AdjustRect(m_rows[0].hwnd, true, &displayRect);
+	m_rowHeight = std::abs(displayRect.top);
 
 	AddSubclass(
 		std::make_unique<WindowSubclass>(GetHWND(), std::bind_front(&TabView::WndProc, this)));
@@ -99,6 +101,66 @@ TabView::TabView(ViewBase *parent, DWORD style, const ThemeManager *themeManager
 
 TabView::~TabView() = default;
 
+HWND TabView::CreateContainer(ViewBase *parent)
+{
+	static bool classRegistered = false;
+
+	if (!classRegistered)
+	{
+		auto res = RegisterContainerClass();
+		CHECK_NE(res, 0);
+
+		classRegistered = true;
+	}
+
+	HWND hwnd = CreateWindow(CLASS_NAME, L"", WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, 0, 0, 0,
+		0, parent->GetHWND(), nullptr, GetModuleHandle(nullptr), nullptr);
+	CHECK(hwnd);
+	return hwnd;
+}
+
+ATOM TabView::RegisterContainerClass()
+{
+	WNDCLASS windowClass = {};
+	windowClass.lpfnWndProc = DefWindowProc;
+	windowClass.hCursor = LoadCursor(nullptr, IDC_ARROW);
+	windowClass.lpszClassName = CLASS_NAME;
+	windowClass.hInstance = GetModuleHandle(nullptr);
+	windowClass.style = CS_DBLCLKS;
+	return RegisterClass(&windowClass);
+}
+
+HWND TabView::CreateRow()
+{
+	HWND hwnd = CreateTabControl(GetHWND(),
+		WS_CHILD | TCS_FOCUSNEVER | TCS_RAGGEDRIGHT | TCS_TOOLTIPS | WS_CLIPSIBLINGS);
+	CHECK(hwnd);
+
+	TabRow row;
+	row.hwnd = hwnd;
+
+	auto tooltipControl = TabCtrl_GetToolTips(hwnd);
+
+	if (tooltipControl)
+	{
+		row.tooltipFontSetter = std::make_unique<MainFontSetter>(tooltipControl, m_config);
+	}
+
+	SendMessage(hwnd, WM_SETFONT, SendMessage(GetHWND(), WM_GETFONT, 0, 0), TRUE);
+	TabCtrl_SetPadding(hwnd, m_horizontalPadding, m_verticalPadding);
+
+	if (m_imageList)
+	{
+		TabCtrl_SetImageList(hwnd, m_imageList);
+	}
+
+	AddSubclass(
+		std::make_unique<WindowSubclass>(hwnd, std::bind_front(&TabView::RowWndProc, this)));
+
+	m_rows.push_back(std::move(row));
+	return hwnd;
+}
+
 void TabView::SetDelegate(TabViewDelegate *delegate)
 {
 	m_delegate = delegate;
@@ -106,21 +168,23 @@ void TabView::SetDelegate(TabViewDelegate *delegate)
 
 int TabView::AddTab(std::unique_ptr<TabViewItem> tabItem, int index)
 {
-	std::wstring text = tabItem->GetText();
-	auto iconIndex = tabItem->GetIconIndex();
-
-	TCITEM tcItem = {};
-	tcItem.mask = TCIF_TEXT | TCIF_IMAGE | TCIF_PARAM;
-	tcItem.pszText = text.data();
-	tcItem.iImage = iconIndex ? *iconIndex : -1;
-	tcItem.lParam = reinterpret_cast<LPARAM>(tabItem.get());
-	int insertedIndex = TabCtrl_InsertItem(GetHWND(), index, &tcItem);
-	CHECK_NE(insertedIndex, -1);
+	CHECK(index >= 0 && index <= GetNumTabs());
 
 	tabItem->SetParent(this);
-	m_tabs.push_back(std::move(tabItem));
+	m_tabs.insert(m_tabs.begin() + index, std::move(tabItem));
 
-	return insertedIndex;
+	if (GetNumTabs() == 1)
+	{
+		m_selectedIndex = 0;
+	}
+	else if (m_selectedIndex && index <= *m_selectedIndex)
+	{
+		++*m_selectedIndex;
+	}
+
+	RebuildRows();
+
+	return index;
 }
 
 void TabView::UpdateTab(const TabViewItem *tabItem)
@@ -132,30 +196,65 @@ void TabView::UpdateTab(const TabViewItem *tabItem)
 	auto text = tabItem->GetText();
 	auto iconIndex = tabItem->GetIconIndex();
 
+	auto *row = RowForIndex(index);
+
 	TCITEM tcItem = {};
 	tcItem.mask = TCIF_TEXT | TCIF_IMAGE;
 	tcItem.pszText = text.data();
 	tcItem.iImage = iconIndex ? *iconIndex : -1;
-	auto res = TabCtrl_SetItem(GetHWND(), index, &tcItem);
+	auto res = TabCtrl_SetItem(row->hwnd, index - row->startIndex, &tcItem);
 	CHECK(res);
 
 	if (originalIconIndex && *originalIconIndex != iconIndex)
 	{
 		MaybeRemoveIcon(*originalIconIndex);
 	}
+
+	RebuildRows();
 }
 
 int TabView::MoveTab(int fromIndex, int toIndex)
 {
 	CHECK(IsValidIndex(fromIndex));
-	int finalIndex = TabHelper::MoveItem(GetHWND(), fromIndex, toIndex);
+	CHECK(IsValidIndex(toIndex));
 
-	if (finalIndex != fromIndex && m_delegate)
+	if (fromIndex == toIndex)
 	{
-		m_delegate->OnTabMoved(fromIndex, finalIndex);
+		return fromIndex;
 	}
 
-	return finalIndex;
+	auto tabItem = std::move(m_tabs[fromIndex]);
+	m_tabs.erase(m_tabs.begin() + fromIndex);
+	m_tabs.insert(m_tabs.begin() + toIndex, std::move(tabItem));
+
+	if (m_selectedIndex)
+	{
+		int selection = *m_selectedIndex;
+
+		if (selection == fromIndex)
+		{
+			selection = toIndex;
+		}
+		else if (fromIndex < toIndex && selection > fromIndex && selection <= toIndex)
+		{
+			selection--;
+		}
+		else if (fromIndex > toIndex && selection >= toIndex && selection < fromIndex)
+		{
+			selection++;
+		}
+
+		m_selectedIndex = selection;
+	}
+
+	RebuildRows();
+
+	if (m_delegate)
+	{
+		m_delegate->OnTabMoved(fromIndex, toIndex);
+	}
+
+	return toIndex;
 }
 
 int TabView::GetIndexOfTabItem(const TabViewItem *tabItem) const
@@ -164,7 +263,7 @@ int TabView::GetIndexOfTabItem(const TabViewItem *tabItem) const
 
 	for (int i = 0; i < numTabs; i++)
 	{
-		if (GetTabAtIndex(i) == tabItem)
+		if (m_tabs[i].get() == tabItem)
 		{
 			return i;
 		}
@@ -177,28 +276,52 @@ void TabView::RemoveTab(int index)
 {
 	CHECK(IsValidIndex(index));
 
-	auto itr =
-		std::ranges::find_if(m_tabs, [tabItem = GetTabAtIndex(index)](const auto &currentTabItem)
-			{ return currentTabItem.get() == tabItem; });
-	CHECK(itr != m_tabs.end());
-	m_tabs.erase(itr);
-
 	auto iconIndex = MaybeGetTabIconIndex(index);
 
-	auto res = TabCtrl_DeleteItem(GetHWND(), index);
-	CHECK(res);
+	m_tabs.erase(m_tabs.begin() + index);
+
+	bool selectionChanged = false;
+
+	if (m_selectedIndex)
+	{
+		if (*m_selectedIndex == index)
+		{
+			if (GetNumTabs() > 0)
+			{
+				m_selectedIndex = std::min(index, GetNumTabs() - 1);
+				selectionChanged = true;
+			}
+			else
+			{
+				m_selectedIndex.reset();
+			}
+		}
+		else if (*m_selectedIndex > index)
+		{
+			--*m_selectedIndex;
+		}
+	}
+
+	RebuildRows();
 
 	if (iconIndex)
 	{
 		MaybeRemoveIcon(*iconIndex);
 	}
+
+	if (selectionChanged)
+	{
+		OnSelectionChanged();
+	}
 }
 
 std::optional<int> TabView::MaybeGetTabIconIndex(int index) const
 {
+	const auto *row = RowForIndex(index);
+
 	TCITEM tcItem = {};
 	tcItem.mask = TCIF_IMAGE;
-	auto res = TabCtrl_GetItem(GetHWND(), index, &tcItem);
+	auto res = TabCtrl_GetItem(row->hwnd, index - row->startIndex, &tcItem);
 	CHECK(res);
 
 	if (tcItem.iImage == -1)
@@ -213,7 +336,29 @@ void TabView::MaybeRemoveIcon(int iconIndex)
 {
 	if (m_delegate && m_delegate->ShouldRemoveIcon(iconIndex))
 	{
-		TabCtrl_RemoveImage(GetHWND(), iconIndex);
+		// The image list is shared by all rows, so the image is removed once here and the item
+		// indices in every row are adjusted manually (TCM_REMOVEIMAGE would only adjust one row).
+		ImageList_Remove(m_imageList, iconIndex);
+
+		for (auto &row : m_rows)
+		{
+			int numItems = TabCtrl_GetItemCount(row.hwnd);
+
+			for (int i = 0; i < numItems; i++)
+			{
+				TCITEM tcItem = {};
+				tcItem.mask = TCIF_IMAGE;
+				auto res = TabCtrl_GetItem(row.hwnd, i, &tcItem);
+				CHECK(res);
+
+				if (tcItem.iImage > iconIndex)
+				{
+					tcItem.iImage--;
+					res = TabCtrl_SetItem(row.hwnd, i, &tcItem);
+					CHECK(res);
+				}
+			}
+		}
 	}
 }
 
@@ -221,51 +366,267 @@ void TabView::SetImageList(HIMAGELIST imageList)
 {
 	// It only makes sense to set the image list once (i.e. there shouldn't be any previous image
 	// list set).
-	auto previousImageList = TabCtrl_SetImageList(GetHWND(), imageList);
-	DCHECK(!previousImageList);
+	DCHECK(!m_imageList);
+
+	m_imageList = imageList;
+
+	for (auto &row : m_rows)
+	{
+		TabCtrl_SetImageList(row.hwnd, imageList);
+	}
 }
 
 TabViewItem *TabView::GetTabAtIndex(int index) const
 {
-	TCITEM tcItem = {};
-	tcItem.mask = TCIF_PARAM;
-	BOOL res = TabCtrl_GetItem(GetHWND(), index, &tcItem);
-	CHECK(res) << "Tab lookup failed for tab at index " << index;
-	return reinterpret_cast<TabViewItem *>(tcItem.lParam);
+	CHECK(IsValidIndex(index));
+	return m_tabs[index].get();
 }
 
 void TabView::SelectTabAtIndex(int index)
 {
 	CHECK(IsValidIndex(index));
 
-	if (index == GetSelectedIndex())
+	if (m_selectedIndex && *m_selectedIndex == index)
 	{
 		return;
 	}
 
-	int previousTab = TabCtrl_SetCurSel(GetHWND(), index);
-	CHECK_NE(previousTab, -1);
+	m_selectedIndex = index;
+
+	ApplySelectionToRows();
+	InvalidateRows();
 
 	OnSelectionChanged();
 }
 
 int TabView::GetSelectedIndex() const
 {
-	auto index = MaybeGetSelectedIndex();
-	CHECK(index) << "No selected tab";
-	return *index;
+	CHECK(m_selectedIndex) << "No selected tab";
+	return *m_selectedIndex;
 }
 
 std::optional<int> TabView::MaybeGetSelectedIndex() const
 {
-	int index = TabCtrl_GetCurSel(GetHWND());
+	return m_selectedIndex;
+}
 
-	if (index == -1)
+void TabView::ApplySelectionToRows()
+{
+	for (auto &row : m_rows)
 	{
-		return std::nullopt;
+		int localSelection = -1;
+
+		if (m_selectedIndex && *m_selectedIndex >= row.startIndex &&
+			*m_selectedIndex < row.startIndex + row.numTabs)
+		{
+			localSelection = *m_selectedIndex - row.startIndex;
+		}
+
+		TabCtrl_SetCurSel(row.hwnd, localSelection);
+	}
+}
+
+void TabView::InvalidateRows()
+{
+	RedrawWindow(GetHWND(), nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
+int TabView::GetTabStripHeight() const
+{
+	int numRows = std::max<int>(1, static_cast<int>(m_rows.size()));
+	return numRows * m_rowHeight;
+}
+
+void TabView::RebuildRows()
+{
+	// Gather the current item data (keyed by tab item) so that text and image indices are
+	// preserved across the rebuild, rather than being re-derived from the tab items.
+	std::unordered_map<TabViewItem *, TabItemData> itemData;
+
+	for (const auto &row : m_rows)
+	{
+		int numItems = TabCtrl_GetItemCount(row.hwnd);
+
+		for (int i = 0; i < numItems; i++)
+		{
+			TCITEM tcItem = {};
+			tcItem.mask = TCIF_PARAM | TCIF_IMAGE;
+			auto res = TabCtrl_GetItem(row.hwnd, i, &tcItem);
+			CHECK(res);
+
+			auto *tabItem = reinterpret_cast<TabViewItem *>(tcItem.lParam);
+			itemData[tabItem] = { TabHelper::GetItemText(row.hwnd, i), tcItem.iImage };
+		}
 	}
 
-	return index;
+	int numTabs = GetNumTabs();
+	int previousNumRows = static_cast<int>(m_rows.size());
+
+	SendMessage(GetHWND(), WM_SETREDRAW, FALSE, 0);
+
+	// Measurement pass: lay every tab out in a single (very wide) row to obtain the width the
+	// control assigns to each one.
+	SetWindowPos(m_rows[0].hwnd, nullptr, 0, 0, 32767, std::max(m_rowHeight, 1),
+		SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+
+	for (auto &row : m_rows)
+	{
+		TabCtrl_DeleteAllItems(row.hwnd);
+	}
+
+	std::vector<int> widths(numTabs);
+
+	for (int i = 0; i < numTabs; i++)
+	{
+		InsertTabItem(m_rows[0].hwnd, i, i, itemData);
+
+		RECT itemRect;
+		auto res = TabCtrl_GetItemRect(m_rows[0].hwnd, i, &itemRect);
+		CHECK(res);
+		widths[i] = GetRectWidth(&itemRect);
+	}
+
+	RECT displayRect = { 0, 0, 0, 0 };
+	TabCtrl_AdjustRect(m_rows[0].hwnd, true, &displayRect);
+	m_rowHeight = std::abs(displayRect.top);
+
+	RECT clientRect;
+	auto res = GetClientRect(GetHWND(), &clientRect);
+	DCHECK(res);
+	int clientWidth = GetRectWidth(&clientRect);
+
+	// Greedily fill each row, matching the wrap behavior of a multiline tab control.
+	std::vector<int> rowStarts = { 0 };
+	int currentRowWidth = 0;
+
+	for (int i = 0; i < numTabs; i++)
+	{
+		if (i > 0 && clientWidth > 0 && currentRowWidth + widths[i] > clientWidth)
+		{
+			rowStarts.push_back(i);
+			currentRowWidth = widths[i];
+		}
+		else
+		{
+			currentRowWidth += widths[i];
+		}
+	}
+
+	int numRows = static_cast<int>(rowStarts.size());
+
+	while (static_cast<int>(m_rows.size()) < numRows)
+	{
+		CreateRow();
+	}
+
+	while (static_cast<int>(m_rows.size()) > numRows)
+	{
+		DestroyWindow(m_rows.back().hwnd);
+		m_rows.pop_back();
+	}
+
+	for (int r = 0; r < numRows; r++)
+	{
+		auto &row = m_rows[r];
+		row.startIndex = rowStarts[r];
+		row.numTabs = (r + 1 < numRows ? rowStarts[r + 1] : numTabs) - row.startIndex;
+
+		SetWindowPos(row.hwnd, nullptr, 0, r * m_rowHeight, std::max(clientWidth, 0), m_rowHeight,
+			SWP_NOZORDER | SWP_NOACTIVATE);
+		ShowWindow(row.hwnd, SW_SHOW);
+
+		TabCtrl_DeleteAllItems(row.hwnd);
+
+		for (int i = row.startIndex; i < row.startIndex + row.numTabs; i++)
+		{
+			InsertTabItem(row.hwnd, i - row.startIndex, i, itemData);
+		}
+	}
+
+	ApplySelectionToRows();
+
+	SendMessage(GetHWND(), WM_SETREDRAW, TRUE, 0);
+	RedrawWindow(GetHWND(), nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+
+	if (numRows != previousNumRows)
+	{
+		PostMessage(GetHWND(), WM_APP_ROWS_UPDATED, 0, 0);
+	}
+}
+
+void TabView::InsertTabItem(HWND rowHwnd, int localIndex, int globalIndex,
+	const std::unordered_map<TabViewItem *, TabItemData> &itemData)
+{
+	auto *tabItem = m_tabs[globalIndex].get();
+
+	std::wstring text;
+	int image;
+
+	auto it = itemData.find(tabItem);
+
+	if (it != itemData.end())
+	{
+		text = it->second.text;
+		image = it->second.image;
+	}
+	else
+	{
+		text = tabItem->GetText();
+		auto iconIndex = tabItem->GetIconIndex();
+		image = iconIndex ? *iconIndex : -1;
+	}
+
+	TCITEM tcItem = {};
+	tcItem.mask = TCIF_TEXT | TCIF_IMAGE | TCIF_PARAM;
+	tcItem.pszText = text.data();
+	tcItem.iImage = image;
+	tcItem.lParam = reinterpret_cast<LPARAM>(tabItem);
+	int insertedIndex = TabCtrl_InsertItem(rowHwnd, localIndex, &tcItem);
+	CHECK_NE(insertedIndex, -1);
+}
+
+TabView::TabRow *TabView::RowForHwnd(HWND hwnd)
+{
+	for (auto &row : m_rows)
+	{
+		if (row.hwnd == hwnd)
+		{
+			return &row;
+		}
+	}
+
+	return nullptr;
+}
+
+TabView::TabRow *TabView::RowForIndex(int index)
+{
+	return const_cast<TabRow *>(std::as_const(*this).RowForIndex(index));
+}
+
+const TabView::TabRow *TabView::RowForIndex(int index) const
+{
+	for (const auto &row : m_rows)
+	{
+		if (index >= row.startIndex && index < row.startIndex + row.numTabs)
+		{
+			return &row;
+		}
+	}
+
+	LOG(FATAL) << "Couldn't determine row for tab at index " << index;
+}
+
+int TabView::RowIndexForHwnd(HWND hwnd) const
+{
+	for (size_t i = 0; i < m_rows.size(); i++)
+	{
+		if (m_rows[i].hwnd == hwnd)
+		{
+			return static_cast<int>(i);
+		}
+	}
+
+	LOG(FATAL) << "Couldn't determine row index for window";
 }
 
 LRESULT TabView::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
@@ -293,7 +654,7 @@ LRESULT TabView::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 		if (m_hotItemIndex)
 		{
 			m_hotItemIndex.reset();
-			InvalidateRect(GetHWND(), nullptr, false);
+			InvalidateRows();
 		}
 		break;
 
@@ -319,17 +680,130 @@ LRESULT TabView::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 		OnRightButtonUp({ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) }, static_cast<UINT>(wParam));
 		break;
 
+	case WM_NOTIFY:
+	{
+		auto *nmhdr = reinterpret_cast<LPNMHDR>(lParam);
+
+		if (nmhdr->code == TCN_SELCHANGE)
+		{
+			auto *row = RowForHwnd(nmhdr->hwndFrom);
+
+			if (row)
+			{
+				int localSelection = TabCtrl_GetCurSel(row->hwnd);
+
+				if (localSelection >= 0)
+				{
+					SelectTabAtIndex(row->startIndex + localSelection);
+				}
+			}
+		}
+		else if (nmhdr->code == TTN_GETDISPINFO)
+		{
+			for (const auto &row : m_rows)
+			{
+				if (nmhdr->hwndFrom == TabCtrl_GetToolTips(row.hwnd))
+				{
+					int globalIndex = row.startIndex + static_cast<int>(nmhdr->idFrom);
+
+					if (IsValidIndex(globalIndex))
+					{
+						OnGetDispInfo(reinterpret_cast<NMTTDISPINFO *>(lParam), globalIndex);
+					}
+
+					break;
+				}
+			}
+		}
+		break;
+	}
+
+	case WM_SIZE:
+		RebuildRows();
+		break;
+
+	case WM_APP_ROWS_UPDATED:
+		sizeUpdatedSignal.m_signal();
+		break;
+
 	case WM_DPICHANGED_AFTERPARENT:
 		UpdateDpiDependentResources();
-		InvalidateRect(GetHWND(), nullptr, false);
+		RebuildRows();
 		sizeUpdatedSignal.m_signal();
+		break;
+
+	case WM_ERASEBKGND:
+	{
+		RECT clientRect;
+		GetClientRect(hwnd, &clientRect);
+		DrawThemeParentBackground(hwnd, reinterpret_cast<HDC>(wParam), &clientRect);
+		return 1;
+	}
+
+	case WM_PRINTCLIENT:
+	{
+		RECT clientRect;
+		GetClientRect(hwnd, &clientRect);
+		DrawThemeParentBackground(hwnd, reinterpret_cast<HDC>(wParam), &clientRect);
+		return 0;
+	}
+
+	case WM_PAINT:
+		OnPaint();
+		return 0;
+	}
+
+	return DefSubclassProc(hwnd, msg, wParam, lParam);
+}
+
+LRESULT TabView::RowWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+	auto toContainerPoint = [this, hwnd](LPARAM pointParam)
+	{
+		POINT pt = { GET_X_LPARAM(pointParam), GET_Y_LPARAM(pointParam) };
+		MapWindowPoints(hwnd, GetHWND(), &pt, 1);
+		return pt;
+	};
+
+	switch (msg)
+	{
+		HANDLE_MSG(hwnd, WM_MOUSEWHEEL, OnMouseWheel);
+
+	case WM_LBUTTONDOWN:
+		// Selection and capture are handled here. The message is swallowed so that the control
+		// doesn't capture the mouse itself (capture must stay on the container for tab dragging).
+		OnLeftButtonDown(toContainerPoint(lParam));
+		return 0;
+
+	case WM_LBUTTONUP:
+		OnLeftButtonUp(toContainerPoint(lParam));
+		break;
+
+	case WM_MOUSEMOVE:
+		OnMouseMove(toContainerPoint(lParam));
+		break;
+
+	case WM_LBUTTONDBLCLK:
+		OnLeftButtonDoubleClick(toContainerPoint(lParam), static_cast<UINT>(wParam));
+		break;
+
+	case WM_MBUTTONDOWN:
+		OnMiddleButtonDown(toContainerPoint(lParam), static_cast<UINT>(wParam));
+		return 0;
+
+	case WM_MBUTTONUP:
+		OnMiddleButtonUp(toContainerPoint(lParam), static_cast<UINT>(wParam));
+		break;
+
+	case WM_RBUTTONUP:
+		OnRightButtonUp(toContainerPoint(lParam), static_cast<UINT>(wParam));
 		break;
 
 	case WM_ERASEBKGND:
 		return 1;
 
 	case WM_PAINT:
-		OnPaint();
+		OnRowPaint(hwnd);
 		return 0;
 	}
 
@@ -341,27 +815,6 @@ LRESULT TabView::ParentWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
 	switch (msg)
 	{
 		HANDLE_MSG(hwnd, WM_MOUSEWHEEL, OnMouseWheel);
-
-	case WM_NOTIFY:
-		if (reinterpret_cast<LPNMHDR>(lParam)->hwndFrom == GetHWND())
-		{
-			switch (reinterpret_cast<LPNMHDR>(lParam)->code)
-			{
-			case TCN_SELCHANGE:
-				OnSelectionChanged();
-				break;
-			}
-		}
-		else if (reinterpret_cast<LPNMHDR>(lParam)->hwndFrom == TabCtrl_GetToolTips(GetHWND()))
-		{
-			switch (reinterpret_cast<LPNMHDR>(lParam)->code)
-			{
-			case TTN_GETDISPINFO:
-				OnGetDispInfo(reinterpret_cast<NMTTDISPINFO *>(lParam));
-				break;
-			}
-		}
-		break;
 	}
 
 	return DefSubclassProc(hwnd, msg, wParam, lParam);
@@ -384,38 +837,9 @@ void TabView::OnMouseWheel(HWND hwnd, int xPos, int yPos, int delta, UINT keys)
 
 void TabView::Scroll(ScrollDirection direction)
 {
-	HWND upDownControl = FindWindowEx(GetHWND(), nullptr, UPDOWN_CLASS, nullptr);
+	UNREFERENCED_PARAMETER(direction);
 
-	// It's valid for the control not to exist if all the tabs fit within the window.
-	if (!upDownControl)
-	{
-		return;
-	}
-
-	int lowerLimit;
-	int upperLimit;
-	SendMessage(upDownControl, UDM_GETRANGE32, reinterpret_cast<WPARAM>(&lowerLimit),
-		reinterpret_cast<WPARAM>(&upperLimit));
-
-	auto position = SendMessage(upDownControl, UDM_GETPOS32, 0, 0);
-
-	switch (direction)
-	{
-	case ScrollDirection::Left:
-		position--;
-		break;
-
-	case ScrollDirection::Right:
-		position++;
-		break;
-	}
-
-	if (position < lowerLimit || position > upperLimit)
-	{
-		return;
-	}
-
-	SendMessage(GetHWND(), WM_HSCROLL, MAKEWPARAM(SB_THUMBPOSITION, position), 0);
+	// Rows are always laid out so that every tab fits, so there's nothing to scroll.
 }
 
 bool TabView::OnLeftButtonDown(const POINT &pt)
@@ -433,6 +857,8 @@ bool TabView::OnLeftButtonDown(const POINT &pt)
 	SetCapture(GetHWND());
 
 	m_leftButtonDownPoint = pt;
+
+	SelectTabAtIndex(*index);
 
 	return false;
 }
@@ -474,7 +900,7 @@ void TabView::UpdateHotItemDetails(const POINT &pt)
 	}
 
 	m_hotItemIndex = hotItemIndex;
-	InvalidateRect(GetHWND(), nullptr, false);
+	InvalidateRows();
 }
 
 void TabView::MaybeStartTabDrag(const POINT &pt)
@@ -541,7 +967,21 @@ void TabView::UpdateTabDrag(const POINT &pt)
 		m_tabDragState->anchor = TabDragAnchor::Left;
 	}
 
-	TabHelper::SwapItems(GetHWND(), draggedTabIndex, targetIndex);
+	std::swap(m_tabs[draggedTabIndex], m_tabs[targetIndex]);
+
+	if (m_selectedIndex)
+	{
+		if (*m_selectedIndex == draggedTabIndex)
+		{
+			m_selectedIndex = targetIndex;
+		}
+		else if (*m_selectedIndex == targetIndex)
+		{
+			m_selectedIndex = draggedTabIndex;
+		}
+	}
+
+	RebuildRows();
 
 	if (m_delegate)
 	{
@@ -663,56 +1103,66 @@ void TabView::UpdateDpiDependentResources()
 	m_horizontalPadding = dpiCompat.GetSystemMetricsForDpi(SM_CXEDGE, dpi) * 3;
 	DCHECK_NE(m_horizontalPadding, 0);
 
-	int verticalPadding = dpiCompat.GetSystemMetricsForDpi(SM_CYEDGE, dpi) * 3 / 2;
-	DCHECK_NE(verticalPadding, 0);
+	m_verticalPadding = dpiCompat.GetSystemMetricsForDpi(SM_CYEDGE, dpi) * 3 / 2;
+	DCHECK_NE(m_verticalPadding, 0);
 
 	// The control applies the padding three times, which matches the custom layout drawn below:
 	//
 	// padding | icon | padding | text | padding
-	TabCtrl_SetPadding(GetHWND(), m_horizontalPadding, verticalPadding);
+	for (auto &row : m_rows)
+	{
+		TabCtrl_SetPadding(row.hwnd, m_horizontalPadding, m_verticalPadding);
+	}
 }
 
 void TabView::OnPaint()
 {
 	DoubleBufferedPaint doubleBufferedPaint(GetHWND());
-	Paint(doubleBufferedPaint.GetMemoryDC(), doubleBufferedPaint.GetPaintRect());
+	RECT paintRect = doubleBufferedPaint.GetPaintRect();
+	DrawThemeParentBackground(GetHWND(), doubleBufferedPaint.GetMemoryDC(), &paintRect);
+}
+
+void TabView::OnRowPaint(HWND rowHwnd)
+{
+	int rowIndex = RowIndexForHwnd(rowHwnd);
+
+	DoubleBufferedPaint doubleBufferedPaint(rowHwnd);
+	RECT paintRect = doubleBufferedPaint.GetPaintRect();
+	PaintInternal(doubleBufferedPaint.GetMemoryDC(), paintRect, rowHwnd, rowIndex * m_rowHeight,
+		rowIndex == static_cast<int>(m_rows.size()) - 1);
 }
 
 void TabView::Paint(HDC hdc, const RECT &paintRect)
 {
-	auto style = GetWindowLongPtr(GetHWND(), GWL_STYLE);
+	PaintInternal(hdc, paintRect, GetHWND(), 0, true);
+}
 
-	// These styles aren't handled and it's not expected that they'll be set.
-	CHECK(WI_AreAllFlagsClear(style, TCS_BUTTONS | TCS_VERTICAL));
-
-	// Conversely, it's expected that these styles will always be set and there is no handling for
-	// any case where they're not set.
-	CHECK(WI_AreAllFlagsSet(style, TCS_FOCUSNEVER | TCS_MULTILINE));
-
+void TabView::PaintInternal(HDC hdc, const RECT &paintRect, HWND backgroundSource, int originY,
+	bool drawBottomBorder)
+{
 	// Fill in the background from the parent control. This is what the control does normally.
-	HRESULT hr = DrawThemeParentBackground(GetHWND(), hdc, &paintRect);
+	HRESULT hr = DrawThemeParentBackground(backgroundSource, hdc, &paintRect);
 	DCHECK(SUCCEEDED(hr));
-
-	RECT clientRect;
-	auto res = GetClientRect(GetHWND(), &clientRect);
-	DCHECK(res);
 
 	auto *colorProvider = m_themeManager->GetCurrentColorProvider();
 
-	RECT bottomBorderRect = { clientRect.left, clientRect.bottom - 2, clientRect.right,
-		clientRect.bottom - 1 };
-	int frameRes = FrameRect(hdc, &bottomBorderRect, colorProvider->GetBorderBrush());
-	DCHECK_NE(frameRes, 0);
+	if (drawBottomBorder)
+	{
+		RECT bottomBorderRect = { paintRect.left, paintRect.bottom - 2, paintRect.right,
+			paintRect.bottom - 1 };
+		int frameRes = FrameRect(hdc, &bottomBorderRect, colorProvider->GetBorderBrush());
+		DCHECK_NE(frameRes, 0);
 
-	RECT bottomEdgeRect = { clientRect.left, clientRect.bottom - 1, clientRect.right,
-		clientRect.bottom };
-	frameRes = FrameRect(hdc, &bottomEdgeRect, colorProvider->GetSelectedItemBackgroundBrush());
-	DCHECK_NE(frameRes, 0);
+		RECT bottomEdgeRect = { paintRect.left, paintRect.bottom - 1, paintRect.right,
+			paintRect.bottom };
+		frameRes = FrameRect(hdc, &bottomEdgeRect, colorProvider->GetSelectedItemBackgroundBrush());
+		DCHECK_NE(frameRes, 0);
+	}
 
 	int modeRes = SetBkMode(hdc, TRANSPARENT);
 	DCHECK_NE(modeRes, 0);
 
-	auto font = reinterpret_cast<HFONT>(SendMessage(GetHWND(), WM_GETFONT, 0, 0));
+	auto font = reinterpret_cast<HFONT>(SendMessage(backgroundSource, WM_GETFONT, 0, 0));
 	wil::unique_select_object selectFont;
 
 	if (font)
@@ -720,45 +1170,30 @@ void TabView::Paint(HDC hdc, const RECT &paintRect)
 		selectFont = wil::SelectObject(hdc, font);
 	}
 
-	HWND upDownControl = FindWindowEx(GetHWND(), nullptr, UPDOWN_CLASS, nullptr);
-
 	ScopedDCState dcState(hdc);
 	DCHECK(dcState.IsValid());
 
-	if (upDownControl && IsWindowVisible(upDownControl))
-	{
-		RECT upDownRect;
-		res = GetWindowRect(upDownControl, &upDownRect);
-		CHECK(res);
-
-		MapWindowPoints(HWND_DESKTOP, GetHWND(), reinterpret_cast<POINT *>(&upDownRect), 2);
-
-		// This matches the native behavior of the control, which will draw tabs up to the left edge
-		// of the up-down control. Doing this is important, since without this, a tab to the right
-		// can be shown underneath the up-down control. When that tab is scrolled to the left, the
-		// background color can remain in place behind the up-down control, as the tab control
-		// doesn't expect that anything will be drawn in that area.
-		IntersectClipRect(hdc, clientRect.left, clientRect.top, upDownRect.left, clientRect.bottom);
-	}
-
-	int numTabs = static_cast<int>(m_tabs.size());
+	int numTabs = GetNumTabs();
 
 	for (int i = 0; i < numTabs; i++)
 	{
-		DrawTab(hdc, i);
+		DrawTab(hdc, i, originY);
 	}
 }
 
-void TabView::DrawTab(HDC hdc, int index)
+void TabView::DrawTab(HDC hdc, int index, int originY)
 {
 	bool isHot = (m_hotItemIndex && index == *m_hotItemIndex);
-	int selectedIndex = TabCtrl_GetCurSel(GetHWND());
-	bool isSelected = (index == selectedIndex);
+	bool isSelected = (m_selectedIndex && index == *m_selectedIndex);
+
+	const auto *row = RowForIndex(index);
+	bool isLastRow = (row == &m_rows.back());
 
 	auto itemRect = GetTabRect(index);
+	OffsetRect(&itemRect, 0, -originY);
 	RECT backgroundRect = itemRect;
 
-	if (isSelected)
+	if (isSelected && isLastRow)
 	{
 		// There's a bottom border drawn directly underneath the tabs. The background for the
 		// selected tab is drawn over that border.
@@ -779,20 +1214,8 @@ void TabView::DrawTab(HDC hdc, int index)
 	Gdiplus::Pen borderPen(borderColor);
 	Gdiplus::Status status;
 
-	// The first tab in the control is the first tab in its row, so its left border is drawn here.
-	// Any other tab that starts a new row (i.e. is positioned below the previous tab) also needs
-	// its left border drawn.
-	bool isFirstInRow = (index == 0);
-
-	if (!isFirstInRow)
-	{
-		RECT previousRect = GetTabRect(index - 1);
-
-		if (previousRect.top != itemRect.top)
-		{
-			isFirstInRow = true;
-		}
-	}
+	// The first tab in a row needs its left border drawn here.
+	bool isFirstInRow = (index == row->startIndex);
 
 	if (isFirstInRow)
 	{
@@ -810,26 +1233,29 @@ void TabView::DrawTab(HDC hdc, int index)
 	DCHECK_EQ(status, Gdiplus::Ok);
 
 	auto layout = GetTabContentLayout(index);
+	OffsetRect(&layout.icon, 0, -originY);
+	OffsetRect(&layout.text, 0, -originY);
 
-	auto imageList = TabCtrl_GetImageList(GetHWND());
-
-	TCITEM tcItem = {};
-	tcItem.mask = TCIF_IMAGE;
-	auto getItemRes = TabCtrl_GetItem(GetHWND(), index, &tcItem);
-	CHECK(getItemRes);
-
-	if (imageList && tcItem.iImage != -1)
+	if (m_imageList)
 	{
-		auto drawRes = ImageList_Draw(imageList, tcItem.iImage, hdc, layout.icon.left,
-			layout.icon.top, ILD_NORMAL);
-		DCHECK(drawRes);
+		TCITEM tcItem = {};
+		tcItem.mask = TCIF_IMAGE;
+		auto getItemRes = TabCtrl_GetItem(row->hwnd, index - row->startIndex, &tcItem);
+		CHECK(getItemRes);
+
+		if (tcItem.iImage != -1)
+		{
+			auto drawRes = ImageList_Draw(m_imageList, tcItem.iImage, hdc, layout.icon.left,
+				layout.icon.top, ILD_NORMAL);
+			DCHECK(drawRes);
+		}
 	}
 
 	auto colorRes = SetTextColor(hdc,
 		isSelected ? colorProvider->GetTextColor() : colorProvider->GetBackgroundTextColor());
 	DCHECK_NE(colorRes, CLR_INVALID);
 
-	auto text = TabHelper::GetItemText(GetHWND(), index);
+	auto text = m_tabs[index]->GetText();
 	res = DrawText(hdc, text.c_str(), -1, &layout.text, DT_VCENTER | DT_SINGLELINE);
 	DCHECK_NE(res, 0);
 }
@@ -842,18 +1268,11 @@ TabView::TabContentLayout TabView::GetTabContentLayout(int index) const
 	HorizontalLayout row(itemRect);
 	TabContentLayout layout = {};
 
-	auto imageList = TabCtrl_GetImageList(GetHWND());
-
-	TCITEM tcItem = {};
-	tcItem.mask = TCIF_IMAGE;
-	auto getItemRes = TabCtrl_GetItem(GetHWND(), index, &tcItem);
-	CHECK(getItemRes);
-
-	if (imageList && tcItem.iImage != -1)
+	if (MaybeGetTabIconIndex(index))
 	{
 		int iconWidth;
 		int iconHeight;
-		auto res = ImageList_GetIconSize(imageList, &iconWidth, &iconHeight);
+		auto res = ImageList_GetIconSize(m_imageList, &iconWidth, &iconHeight);
 		CHECK(res);
 
 		layout.icon = CenterVertically(row.TakeLeft(iconWidth), iconHeight);
@@ -864,11 +1283,11 @@ TabView::TabContentLayout TabView::GetTabContentLayout(int index) const
 	return layout;
 }
 
-void TabView::OnGetDispInfo(NMTTDISPINFO *dispInfo)
+void TabView::OnGetDispInfo(NMTTDISPINFO *dispInfo, int globalIndex)
 {
 	static wchar_t tabToolTip[512];
 
-	auto *tabItem = GetTabAtIndex(static_cast<int>(dispInfo->hdr.idFrom));
+	auto *tabItem = GetTabAtIndex(globalIndex);
 	auto tooltip = tabItem->GetTooltipText();
 	StringCchCopy(tabToolTip, std::size(tabToolTip), tooltip.c_str());
 
@@ -895,27 +1314,54 @@ int TabView::GetNumTabs() const
 
 RECT TabView::GetTabRect(int index) const
 {
+	const auto *row = RowForIndex(index);
+
 	RECT tabRect;
-	auto res = TabCtrl_GetItemRect(GetHWND(), index, &tabRect);
+	auto res = TabCtrl_GetItemRect(row->hwnd, index - row->startIndex, &tabRect);
 	CHECK(res);
+
+	int rowIndex = static_cast<int>(row - m_rows.data());
+	OffsetRect(&tabRect, 0, rowIndex * m_rowHeight);
 	return tabRect;
 }
 
 std::optional<int> TabView::MaybeGetIndexOfTabAtPoint(const POINT &pt) const
 {
-	TCHITTESTINFO hitTestInfo = {};
-	hitTestInfo.pt = pt;
-	int index = TabCtrl_HitTest(GetHWND(), &hitTestInfo);
-
-	if (index < 0)
+	if (m_rowHeight <= 0 || pt.y < 0)
 	{
 		return std::nullopt;
 	}
 
-	return index;
+	int rowIndex = pt.y / m_rowHeight;
+
+	if (rowIndex >= static_cast<int>(m_rows.size()))
+	{
+		return std::nullopt;
+	}
+
+	const auto &row = m_rows[rowIndex];
+
+	TCHITTESTINFO hitTestInfo = {};
+	hitTestInfo.pt = { pt.x, pt.y - rowIndex * m_rowHeight };
+	int localIndex = TabCtrl_HitTest(row.hwnd, &hitTestInfo);
+
+	if (localIndex < 0 || localIndex >= row.numTabs)
+	{
+		return std::nullopt;
+	}
+
+	return row.startIndex + localIndex;
 }
 
 void TabView::OnFontUpdated()
 {
+	auto font = SendMessage(GetHWND(), WM_GETFONT, 0, 0);
+
+	for (auto &row : m_rows)
+	{
+		SendMessage(row.hwnd, WM_SETFONT, font, TRUE);
+	}
+
+	RebuildRows();
 	sizeUpdatedSignal.m_signal();
 }

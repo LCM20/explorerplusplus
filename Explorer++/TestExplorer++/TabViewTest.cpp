@@ -110,9 +110,7 @@ protected:
 		res = MoveWindow(m_view.GetHWND(), 0, 0, 1000, 100, false);
 		ASSERT_TRUE(res);
 
-		RECT displayRect = { 0, 0, 0, 0 };
-		TabCtrl_AdjustRect(m_view.GetHWND(), true, &displayRect);
-		int height = std::abs(displayRect.top);
+		int height = m_view.GetTabStripHeight();
 
 		int numTabs = m_view.GetNumTabs();
 		ASSERT_NE(numTabs, 0);

@@ -640,9 +640,8 @@ int TabBar::GetDropTargetItem(const POINT &pt)
 		return -1;
 	}
 
-	TCHITTESTINFO hitTestInfo;
-	hitTestInfo.pt = ptClient;
-	return TabCtrl_HitTest(m_hwnd, &hitTestInfo);
+	auto index = m_view->MaybeGetIndexOfTabAtPoint(ptClient);
+	return index ? *index : -1;
 }
 
 unique_pidl_absolute TabBar::GetPidlForTargetItem(int targetItem)
