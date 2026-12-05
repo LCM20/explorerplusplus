@@ -91,6 +91,11 @@ void Explorerplusplus::OnTabCreated(const Tab &tab)
 void Explorerplusplus::OnNavigationCommitted(const NavigationRequest *request)
 {
 	const auto *tab = request->GetShellBrowser()->GetTab();
+
+	// Defer the name-column auto-fit until after the shell browser's committed observer has
+	// inserted the items; this observer runs first (at_front) and would measure an empty list.
+	PostMessage(m_hwnd, WM_APP_AUTOFITNAMECOLUMN, tab->GetId(), 0);
+
 	UpdateWindowStates(*tab);
 }
 

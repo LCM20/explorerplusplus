@@ -120,6 +120,7 @@ void Explorerplusplus::Initialize(const WindowStorageData &storageData)
 
 	CreateMainRebarAndChildren(storageData);
 	InitializeDisplayWindow();
+	CreateRegexBar();
 	InitializeTabObservers();
 	InitializeTabs();
 	CreateFolderControls();

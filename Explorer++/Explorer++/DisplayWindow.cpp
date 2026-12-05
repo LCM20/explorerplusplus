@@ -4,9 +4,13 @@
 
 #include "stdafx.h"
 #include "Explorer++.h"
+#include "AppServices.h"
 #include "Config.h"
 #include "DisplayWindow/DisplayWindow.h"
+#include "LifespanHelper.h"
+#include "LifespanModel.h"
 #include "MainResource.h"
+#include "NotesModel.h"
 #include "ResourceLoader.h"
 #include "ShellBrowser/ShellBrowserImpl.h"
 #include "TabBar.h"
@@ -88,6 +92,22 @@ void Explorerplusplus::UpdateDisplayWindowForZeroFiles(const Tab &tab)
 		SHGetFileInfo(reinterpret_cast<LPCTSTR>(pidlDirectory.Raw()), 0, &shfi, sizeof(shfi),
 			SHGFI_PIDL | SHGFI_TYPENAME);
 		DisplayWindow_BufferText(m_displayWindow->GetHWND(), shfi.szTypeName);
+
+		WIN32_FIND_DATA folderFindData = {};
+
+		if (GetFileAttributesEx(currentDirectory.c_str(), GetFileExInfoStandard, &folderFindData))
+		{
+			TCHAR szFolderDate[256];
+			TCHAR szFolderDisplay[512];
+			CreateFileTimeString(&folderFindData.ftCreationTime, szFolderDate,
+				std::size(szFolderDate), m_config->globalFolderSettings.showFriendlyDates);
+			auto folderCreatedText = m_resourceLoader->LoadString(IDS_COLUMN_NAME_CREATED);
+			StringCchPrintf(szFolderDisplay, std::size(szFolderDisplay), _T("%s: %s"),
+				folderCreatedText.c_str(), szFolderDate);
+			DisplayWindow_BufferText(m_displayWindow->GetHWND(), szFolderDisplay);
+		}
+
+		BufferItemExtraLines(currentDirectory);
 	}
 }
 
@@ -185,6 +205,16 @@ void Explorerplusplus::UpdateDisplayWindowForOneFile(const Tab &tab)
 				dateModifiedText.c_str(), szFileDate);
 
 			/* File (modified) date. */
+			DisplayWindow_BufferText(m_displayWindow->GetHWND(), szDisplayDate);
+
+			CreateFileTimeString(&wfd.ftCreationTime, szFileDate, std::size(szFileDate),
+				m_config->globalFolderSettings.showFriendlyDates);
+
+			auto dateCreatedText = m_resourceLoader->LoadString(IDS_COLUMN_NAME_CREATED);
+			StringCchPrintf(szDisplayDate, std::size(szDisplayDate), _T("%s: %s"),
+				dateCreatedText.c_str(), szFileDate);
+
+			/* File (created) date. */
 			DisplayWindow_BufferText(m_displayWindow->GetHWND(), szDisplayDate);
 
 			if (IsImage(fullItemName.c_str()))
@@ -310,6 +340,8 @@ void Explorerplusplus::UpdateDisplayWindowForOneFile(const Tab &tab)
 			{
 				DisplayWindow_SetThumbnailFile(m_displayWindow->GetHWND(), L"", FALSE);
 			}
+
+			BufferItemExtraLines(fullItemName);
 		}
 		else
 		{
@@ -414,4 +446,53 @@ void Explorerplusplus::FolderSizeCallback(FolderSizeExtraInfo *pfsei, int nFolde
 	thread to determine whether the folder size should actually
 	be shown. */
 	PostMessage(m_hwnd, WM_APP_FOLDERSIZECOMPLETED, (WPARAM) pDWFolderSizeCompletion, 0);
+}
+
+void Explorerplusplus::BufferItemExtraLines(const std::wstring &fullPath)
+{
+	TCHAR szDisplay[512];
+
+	auto noneText = m_resourceLoader->LoadString(IDS_GROUP_BY_NONE);
+
+	auto lifespan = m_appServices->GetLifespanModel()->MaybeGetLifespan(fullPath);
+	auto lifespanLabel = m_resourceLoader->LoadString(IDS_COLUMN_NAME_LIFESPAN);
+	std::wstring lifespanValue = lifespan ? LifespanHelper::FormatExpiryTime(*lifespan) : noneText;
+	StringCchPrintf(szDisplay, std::size(szDisplay), _T("%s: %s"), lifespanLabel.c_str(),
+		lifespanValue.c_str());
+	DisplayWindow_BufferText(m_displayWindow->GetHWND(), szDisplay);
+
+	auto note = m_appServices->GetNotesModel()->MaybeGetNote(fullPath);
+	auto noteLabel = m_resourceLoader->LoadString(IDS_COLUMN_NAME_NOTE);
+	std::wstring noteValue = note ? *note : noneText;
+
+	for (auto &ch : noteValue)
+	{
+		if (ch == L'\r' || ch == L'\n')
+		{
+			ch = L' ';
+		}
+	}
+
+	// The note is variable-length; split it into short lines so a single long line cannot
+	// widen a text column past the window. The label rides on the first line only.
+	const size_t chunkLength = 24;
+	bool first = true;
+
+	for (size_t pos = 0; pos < noteValue.size(); pos += chunkLength)
+	{
+		std::wstring piece = noteValue.substr(pos, chunkLength);
+
+		if (first)
+		{
+			StringCchPrintf(szDisplay, std::size(szDisplay), _T("%s: %s"), noteLabel.c_str(),
+				piece.c_str());
+			first = false;
+		}
+		else
+		{
+			StringCchCopy(szDisplay, std::size(szDisplay), piece.c_str());
+		}
+
+		DisplayWindow_BufferText(m_displayWindow->GetHWND(), szDisplay);
+	}
 }

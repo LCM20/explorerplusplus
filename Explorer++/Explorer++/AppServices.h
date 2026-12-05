@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "RegexHighlightModel.h"
 #include <tuple>
 
 class AcceleratorManager;
@@ -115,6 +116,11 @@ public:
 	ColorRuleModel *GetColorRuleModel();
 	const ColorRuleModel *GetColorRuleModel() const;
 	void SetColorRuleModel(ColorRuleModel *colorRuleModel);
+
+	RegexHighlightModel *GetRegexHighlightModel()
+	{
+		return &m_regexHighlightModel;
+	}
 
 	const CommandLine::Settings *GetCommandLineSettings() const;
 	void SetCommandLineSettings(const CommandLine::Settings *commandLineSettings);
@@ -229,4 +235,6 @@ private:
 		Plugins::PluginMenuItemsRegistry *, ResourceLoader *, Runtime *, ShellBrowserEvents *,
 		TabEvents *, TabList *, TabRestorer *, ThemeManager *, WindowThemeManager *>
 		m_services;
+
+	RegexHighlightModel m_regexHighlightModel;
 };

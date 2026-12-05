@@ -25,6 +25,7 @@
 #include "BrowserWindow.h"
 #include "Config.h"
 #include "DisplayWindowContextMenu.h"
+#include "../Helper/DpiCompatibility.h"
 #include "MainResource.h"
 #include "PopupMenuView.h"
 #include "ShellBrowser/NavigationEvents.h"
@@ -101,6 +102,8 @@ DisplayWindow::DisplayWindow(HWND parent, Mode mode, BrowserWindow *browser,
 
 	FAIL_FAST_IF_FAILED(SHGetImageList(SHIL_EXTRALARGE, IID_PPV_ARGS(&m_systemImageList)));
 	FAIL_FAST_IF_FAILED(m_systemImageList->GetIconSize(&m_folderIconWidth, &m_folderIconHeight));
+
+	UpdateDpiDependentMetrics();
 
 	if (m_mode == Mode::Normal)
 	{
@@ -181,6 +184,10 @@ LRESULT DisplayWindow::DisplayWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
 
 	case WM_ERASEBKGND:
 		return 1;
+
+	case WM_DPICHANGED_AFTERPARENT:
+		OnDpiChanged();
+		break;
 
 	case WM_PAINT:
 	{
@@ -283,6 +290,29 @@ void DisplayWindow::OnFontConfigChanged()
 	InvalidateWindow();
 }
 
+void DisplayWindow::UpdateDpiDependentMetrics()
+{
+	auto &dpiCompatibility = DpiCompatibility::GetInstance();
+
+	m_iconLeft = dpiCompatibility.ScaleValue(m_hwnd, MAIN_ICON_LEFT);
+	m_iconTop = dpiCompatibility.ScaleValue(m_hwnd, MAIN_ICON_TOP);
+	m_LineSpacing = dpiCompatibility.ScaleValue(m_hwnd, 20);
+
+	// The text must start to the right of the actual (DPI-scaled) icon, not a fixed 96-DPI
+	// offset, otherwise the icon overlaps the text at high DPI.
+	m_LeftIndent = m_iconLeft + m_folderIconWidth + dpiCompatibility.ScaleValue(m_hwnd, 12);
+}
+
+void DisplayWindow::OnDpiChanged()
+{
+	m_systemImageList.reset();
+	FAIL_FAST_IF_FAILED(SHGetImageList(SHIL_EXTRALARGE, IID_PPV_ARGS(&m_systemImageList)));
+	FAIL_FAST_IF_FAILED(m_systemImageList->GetIconSize(&m_folderIconWidth, &m_folderIconHeight));
+
+	UpdateDpiDependentMetrics();
+	InvalidateWindow();
+}
+
 void DisplayWindow::Draw(HDC hdc, RECT *rc, RECT *updateRect)
 {
 	HDC hdcMem = CreateCompatibleDC(hdc);
@@ -307,7 +337,7 @@ void DisplayWindow::Draw(HDC hdc, RECT *rc, RECT *updateRect)
 	}
 
 	auto res = ImageList_Draw(reinterpret_cast<HIMAGELIST>(m_systemImageList.get()),
-		folderIconIndex, hdcMem, MAIN_ICON_LEFT, MAIN_ICON_TOP, ILD_TRANSPARENT);
+		folderIconIndex, hdcMem, m_iconLeft, m_iconTop, ILD_TRANSPARENT);
 	DCHECK(res);
 
 	if (m_bShowThumbnail)
@@ -693,8 +723,8 @@ void DisplayWindow::OnShowContextMenu(const POINT &ptScreen)
 	auto res = ScreenToClient(m_hwnd, &ptClient);
 	CHECK(res);
 
-	RECT rc = { MAIN_ICON_LEFT, MAIN_ICON_TOP, MAIN_ICON_LEFT + m_folderIconWidth,
-		MAIN_ICON_TOP + m_folderIconHeight };
+	RECT rc = { m_iconLeft, m_iconTop, m_iconLeft + m_folderIconWidth,
+		m_iconTop + m_folderIconHeight };
 
 	if (PtInRect(&rc, ptClient))
 	{

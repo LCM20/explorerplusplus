@@ -1778,6 +1778,7 @@
     <ClInclude Include="PasteSymLinksClient.h" />
     <ClInclude Include="PasteSymLinksServer.h" />
     <ClInclude Include="PasteSymLinksServerClientBase.h" />
+    <ClInclude Include="RegexHighlightModel.h" />
     <ClInclude Include="ResourceLoader.h" />
     <ClInclude Include="ShellIconLoader.h" />
     <ClInclude Include="ShellIconLoaderImpl.h" />
@@ -2035,4 +2036,4 @@
       <UserProperties RESOURCE_FILE="Explorer++.rc" />
     </VisualStudio>
   </ProjectExtensions>
-</Project>
+</Project>

@@ -4,11 +4,14 @@
 
 #include "stdafx.h"
 #include "ShellBrowserImpl.h"
+#include "../DarkModeManager.h"
 #include "AppServices.h"
 #include "BrowserWindow.h"
 #include "ColorRuleModel.h"
 #include "ColumnHelper.h"
 #include "Config.h"
+#include "DefaultColumns.h"
+#include "../Helper/DpiCompatibility.h"
 #include "FolderView.h"
 #include "IconFetcher.h"
 #include "ItemData.h"
@@ -1481,6 +1484,86 @@ void ShellBrowserImpl::AutoSizeColumns()
 	}
 }
 
+void ShellBrowserImpl::AutoFitNameColumn()
+{
+	int nameIndex = -1;
+	int index = 0;
+
+	for (const auto &column : *m_pActiveColumns)
+	{
+		if (!column.checked)
+		{
+			continue;
+		}
+
+		if (column.type == ColumnType::Name)
+		{
+			nameIndex = index;
+			break;
+		}
+
+		index++;
+	}
+
+	if (nameIndex == -1)
+	{
+		return;
+	}
+
+	int width;
+	int minWidth = DpiCompatibility::GetInstance().ScaleValue(m_listView, DEFAULT_COLUMN_WIDTH);
+
+	if (m_folderSettings.viewMode == ViewMode::List)
+	{
+		// LVSCW_AUTOSIZE is unreliable in list mode (it falls back to the current width when the
+		// items have not been painted yet), so measure the item texts directly.
+		HDC dc = GetDC(m_listView);
+		HFONT font = reinterpret_cast<HFONT>(SendMessage(m_listView, WM_GETFONT, 0, 0));
+		HFONT oldFont = reinterpret_cast<HFONT>(SelectObject(dc, font));
+
+		int maxTextWidth = 0;
+		int numItems = GetNumItems();
+
+		for (int i = 0; i < numItems; i++)
+		{
+			std::wstring name = GetItemName(i);
+			RECT rc = { 0, 0, 0, 0 };
+			DrawText(dc, name.c_str(), -1, &rc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+			maxTextWidth = std::max(maxTextWidth, static_cast<int>(rc.right));
+		}
+
+		SelectObject(dc, oldFont);
+		ReleaseDC(m_listView, dc);
+
+		auto &dpiCompatibility = DpiCompatibility::GetInstance();
+		UINT dpi = dpiCompatibility.GetDpiForWindow(m_listView);
+		int iconWidth = dpiCompatibility.GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+
+		width = maxTextWidth + iconWidth + dpiCompatibility.ScaleValue(m_listView, 12);
+	}
+	else
+	{
+		ListView_SetColumnWidth(m_listView, nameIndex, LVSCW_AUTOSIZE);
+		width = ListView_GetColumnWidth(m_listView, nameIndex);
+	}
+
+	if (width < minWidth)
+	{
+		width = minWidth;
+	}
+
+	ListView_SetColumnWidth(m_listView, nameIndex, width);
+
+	// Persist into the column set so the fitted width survives view-mode switches and is saved
+	// with the tab.
+	(*m_pActiveColumns)[nameIndex].width = width;
+
+	// In list mode comctl32 does not re-flow the item columns when the column width changes;
+	// the layout keeps the width the columns were inserted with. Re-inserting the columns
+	// forces the layout to pick up the fitted width.
+	SetUpListViewColumns();
+}
+
 BOOL ShellBrowserImpl::OnListViewBeginLabelEdit(const NMLVDISPINFO *dispInfo)
 {
 	const auto &item = GetItemByIndex(dispInfo->item.iItem);
@@ -1673,6 +1756,18 @@ LRESULT ShellBrowserImpl::OnListViewCustomDraw(NMLVCUSTOMDRAW *listViewCustomDra
 		const auto &itemInfo =
 			GetItemByIndex(static_cast<int>(listViewCustomDraw->nmcd.dwItemSpec));
 
+		// Regex highlight: background color only, never filters the item set. Takes precedence
+		// over color rules for the background; color rules may still set the text color.
+		bool regexMatched = false;
+
+		if (m_appServices->GetRegexHighlightModel()->Matches(itemInfo.displayName))
+		{
+			regexMatched = true;
+			listViewCustomDraw->clrTextBk = m_appServices->GetDarkModeManager()->IsDarkModeEnabled()
+				? RGB(122, 100, 20)
+				: RGB(255, 235, 130);
+		}
+
 		for (const auto &colorRule : m_appServices->GetColorRuleModel()->GetItems())
 		{
 			bool matchedFileName = false;
@@ -1711,6 +1806,11 @@ LRESULT ShellBrowserImpl::OnListViewCustomDraw(NMLVCUSTOMDRAW *listViewCustomDra
 				listViewCustomDraw->clrText = colorRule->GetColor();
 				return CDRF_NEWFONT;
 			}
+		}
+
+		if (regexMatched)
+		{
+			return CDRF_NEWFONT;
 		}
 	}
 	break;

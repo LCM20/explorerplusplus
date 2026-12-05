@@ -66,6 +66,18 @@ LRESULT Explorerplusplus::WindowProcedure(HWND hwnd, UINT msg, WPARAM wParam, LP
 		OnDisplayWindowResized(wParam);
 		break;
 
+	case WM_APP_AUTOFITNAMECOLUMN:
+	{
+		auto *tab = GetActivePane()->GetTabBar()->MaybeGetTab(static_cast<int>(wParam));
+
+		if (tab)
+		{
+			tab->GetShellBrowserImpl()->AutoFitNameColumn();
+			UpdateLayout();
+		}
+	}
+	break;
+
 	case WM_APP_FOLDERSIZECOMPLETED:
 	{
 		DWFolderSizeCompletion *pDWFolderSizeCompletion = nullptr;
@@ -125,6 +137,16 @@ LRESULT Explorerplusplus::WindowProcedure(HWND hwnd, UINT msg, WPARAM wParam, LP
 	case WM_NOTIFY:
 		return NotifyHandler(hwnd, msg, wParam, lParam);
 
+	case WM_CTLCOLORSTATIC:
+		if (reinterpret_cast<HWND>(lParam) == m_regexCount
+			&& !m_appServices->GetRegexHighlightModel()->IsValid()
+			&& !m_appServices->GetRegexHighlightModel()->GetPattern().empty())
+		{
+			SetTextColor(reinterpret_cast<HDC>(wParam), RGB(200, 0, 0));
+			return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
+		}
+		break;
+
 	case WM_SIZE:
 		OnSize(static_cast<UINT>(wParam));
 		return 0;
@@ -162,6 +184,12 @@ LRESULT Explorerplusplus::WindowProcedure(HWND hwnd, UINT msg, WPARAM wParam, LP
 
 LRESULT Explorerplusplus::CommandHandler(HWND hwnd, HWND control, UINT id, UINT notificationCode)
 {
+	if (control == m_regexEdit && notificationCode == EN_CHANGE)
+	{
+		OnRegexChanged();
+		return 0;
+	}
+
 	// Several toolbars will handle their own items.
 	if (control
 		&& ((m_drivesToolbar && control == m_drivesToolbar->GetView()->GetHWND())

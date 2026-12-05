@@ -172,6 +172,7 @@ public:
 	// This can be used, for example, after a note has been changed outside of the listview (e.g.
 	// through the notes overview dialog).
 	void RefreshNoteColumn();
+	void AutoFitNameColumn();
 
 	// Updates the text shown in the lifespan column for all items, based on the current set of
 	// lifespans. This can be used, for example, after a lifespan has been changed outside of the

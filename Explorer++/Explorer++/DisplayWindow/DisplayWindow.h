@@ -98,6 +98,8 @@ private:
 
 	void InvalidateWindow();
 	void OnFontConfigChanged();
+	void UpdateDpiDependentMetrics();
+	void OnDpiChanged();
 
 	const HWND m_hwnd;
 	const Mode m_mode;
@@ -119,6 +121,8 @@ private:
 	/* Text drawing attributes. */
 	unsigned int m_LineSpacing;
 	unsigned int m_LeftIndent;
+	int m_iconLeft = 20;
+	int m_iconTop = 20;
 
 	/* Text buffers (for internal redrawing operations). */
 	std::vector<LineData_t> m_LineList;

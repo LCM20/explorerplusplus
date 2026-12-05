@@ -29,6 +29,10 @@
 /* Sent when a folder size calculation has finished. */
 #define WM_APP_FOLDERSIZECOMPLETED WM_APP + 3
 
+/* Posted after a navigation commits so the name column auto-fit runs once the shell browser has
+inserted the items (the committed observer itself runs before that, due to at_front ordering). */
+#define WM_APP_AUTOFITNAMECOLUMN WM_APP + 4
+
 class AcceleratorManager;
 class AddressBar;
 class AppServices;
@@ -177,6 +181,9 @@ private:
 		Runtime *runtime);
 	void UpdateLayout();
 	int GetListModeMinTrackHeight();
+	void CreateRegexBar();
+	void OnRegexChanged();
+	void BufferItemExtraLines(const std::wstring &fullPath);
 	void OnAppCommand(UINT cmd);
 	void OnDirectoryContentsChanged(const ShellBrowser *shellBrowser);
 
@@ -291,6 +298,10 @@ private:
 	bool m_performingLayout = false;
 
 	std::unique_ptr<StatusBar> m_statusBar;
+
+	HWND m_regexEdit = nullptr;
+	HWND m_regexCount = nullptr;
+	std::unique_ptr<WindowSubclass> m_regexEditSubclass;
 
 	DisplayWindow *m_displayWindow = nullptr;
 	int m_displayWindowWidth = LayoutDefaults::DEFAULT_DISPLAY_WINDOW_WIDTH;

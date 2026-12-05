@@ -4,6 +4,7 @@
 
 #include "stdafx.h"
 #include "Explorer++.h"
+#include "../Helper/WindowSubclass.h"
 #include "AddNoteDialog.h"
 #include "LifespanModel.h"
 #include "LifespanOverviewDialog.h"
@@ -50,6 +51,7 @@ namespace
 {
 
 constexpr int LIST_VIEW_ITEMS_PER_COLUMN = 30;
+constexpr int REGEX_BAR_HEIGHT_96DPI = 26;
 
 int CountRowsInFirstColumn(HWND listView, int itemCount)
 {
@@ -435,6 +437,10 @@ void Explorerplusplus::UpdateLayout()
 		}
 	}
 
+	// The regex bar sits between the display window / tab strip and the status bar, so it never
+	// overlaps them; the listview shrinks by its height.
+	indentBottom += dpiCompatibility.ScaleValue(m_hwnd, REGEX_BAR_HEIGHT_96DPI);
+
 	if (m_config->showFolders.get())
 	{
 		indentLeft = m_treeViewWidth;
@@ -574,6 +580,27 @@ void Explorerplusplus::UpdateLayout()
 		mainWindowHeight - GetRectHeight(&statusBarRect), mainWindowWidth,
 		GetRectHeight(&statusBarRect), statusBarShowFlags);
 
+	if (m_regexEdit)
+	{
+		int regexBarHeight = dpiCompatibility.ScaleValue(m_hwnd, REGEX_BAR_HEIGHT_96DPI);
+		int regexTop = mainWindowHeight - indentBottom;
+
+		if (m_config->showDisplayWindow.get() && !m_config->displayWindowVertical.get())
+		{
+			regexTop += m_displayWindowHeight;
+		}
+
+		int regexMargin = dpiCompatibility.ScaleValue(m_hwnd, 4);
+		int regexPadding = dpiCompatibility.ScaleValue(m_hwnd, 3);
+		int regexCountWidth = dpiCompatibility.ScaleValue(m_hwnd, 70);
+		int regexEditHeight = regexBarHeight - 2 * regexPadding;
+
+		SetWindowPos(m_regexEdit, nullptr, regexMargin, regexTop + regexPadding,
+			mainWindowWidth - 3 * regexMargin - regexCountWidth, regexEditHeight, SWP_NOZORDER);
+		SetWindowPos(m_regexCount, nullptr, mainWindowWidth - regexMargin - regexCountWidth,
+			regexTop + regexPadding, regexCountWidth, regexEditHeight, SWP_NOZORDER);
+	}
+
 	// Re-assert the list-mode minimum window height once items exist. At startup the track-size
 	// clamp runs before the list has items (no row pitch to measure), so a restored window can be
 	// too short for 30 rows and nothing revisits it later.
@@ -657,6 +684,9 @@ int Explorerplusplus::GetListModeMinTrackHeight()
 		(LIST_VIEW_ITEMS_PER_COLUMN + 2) * rowPitch + listViewNonClientHeight;
 
 	int chromeHeight = m_view.GetMainRebarView()->GetHeight();
+
+	chromeHeight +=
+		DpiCompatibility::GetInstance().ScaleValue(m_hwnd, REGEX_BAR_HEIGHT_96DPI);
 
 	int tabWindowHeight = tabBar->GetView()->GetTabStripHeight();
 
@@ -822,6 +852,71 @@ void Explorerplusplus::CopyColumnInfoToClipboard()
 	clipboardWriter.WriteText(strColumnInfo);
 }
 
+void Explorerplusplus::CreateRegexBar()
+{
+	m_regexEdit = CreateWindowEx(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, 0, 0, 0,
+		m_hwnd, nullptr, GetModuleHandle(nullptr), nullptr);
+	CHECK(m_regexEdit);
+
+	Edit_SetCueBannerText(m_regexEdit, L"Regex highlight (Esc clears)");
+	SendMessage(m_regexEdit, WM_SETFONT, SendMessage(m_hwnd, WM_GETFONT, 0, 0), TRUE);
+
+	m_regexEditSubclass = std::make_unique<WindowSubclass>(m_regexEdit,
+		[this](HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) -> LRESULT
+		{
+			if (msg == WM_KEYDOWN && wParam == VK_ESCAPE)
+			{
+				SetWindowText(m_regexEdit, L"");
+				return 0;
+			}
+
+			return DefSubclassProc(hwnd, msg, wParam, lParam);
+		});
+
+	m_regexCount = CreateWindow(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_RIGHT | SS_CENTERIMAGE,
+		0, 0, 0, 0, m_hwnd, nullptr, GetModuleHandle(nullptr), nullptr);
+	CHECK(m_regexCount);
+
+	SendMessage(m_regexCount, WM_SETFONT, SendMessage(m_hwnd, WM_GETFONT, 0, 0), TRUE);
+}
+
+void Explorerplusplus::OnRegexChanged()
+{
+	auto *model = m_appServices->GetRegexHighlightModel();
+
+	int length = GetWindowTextLength(m_regexEdit);
+	std::wstring pattern;
+	pattern.resize(length + 1);
+	GetWindowText(m_regexEdit, pattern.data(), length + 1);
+	pattern.resize(length);
+
+	model->SetPattern(pattern);
+
+	int count = 0;
+
+	if (model->IsActive() && m_pActiveShellBrowser)
+	{
+		int numItems = m_pActiveShellBrowser->GetNumItems();
+
+		for (int i = 0; i < numItems; i++)
+		{
+			if (model->Matches(m_pActiveShellBrowser->GetItemName(i)))
+			{
+				count++;
+			}
+		}
+	}
+
+	std::wstring label =
+		pattern.empty() ? L"" : (model->IsValid() ? std::to_wstring(count) : L"invalid");
+	SetWindowText(m_regexCount, label.c_str());
+
+	if (m_pActiveShellBrowser)
+	{
+		RedrawWindow(m_pActiveShellBrowser->GetListView(), nullptr, nullptr, RDW_INVALIDATE);
+	}
+}
+
 void Explorerplusplus::OnDirectoryContentsChanged(const ShellBrowser *shellBrowser)
 {
 	const auto *tab = shellBrowser->GetTab();
@@ -834,6 +929,8 @@ void Explorerplusplus::OnDirectoryContentsChanged(const ShellBrowser *shellBrows
 	{
 		UpdateLayout();
 	}
+
+	OnRegexChanged();
 }
 
 void Explorerplusplus::OnCloneWindow()
@@ -1001,6 +1098,7 @@ void Explorerplusplus::OnAddNote()
 		m_appServices->GetNotesModel(),
 		GetActivePane()->GetTabBar()->GetSelectedTab().GetShellBrowserImpl(), *path);
 	addNoteDialog->ShowModalDialog();
+	UpdateDisplayWindow(GetActivePane()->GetTabBar()->GetSelectedTab());
 }
 
 void Explorerplusplus::OnDeleteNote()
@@ -1014,6 +1112,7 @@ void Explorerplusplus::OnDeleteNote()
 
 	m_appServices->GetNotesModel()->RemoveNote(*path);
 	GetActivePane()->GetTabBar()->GetSelectedTab().GetShellBrowserImpl()->RefreshNoteColumn();
+	UpdateDisplayWindow(GetActivePane()->GetTabBar()->GetSelectedTab());
 }
 
 void Explorerplusplus::OnShowAllLifespans()
@@ -1022,6 +1121,7 @@ void Explorerplusplus::OnShowAllLifespans()
 		m_appServices->GetLifespanModel(),
 		GetActivePane()->GetTabBar()->GetSelectedTab().GetShellBrowserImpl());
 	lifespansDialog->ShowModalDialog();
+	UpdateDisplayWindow(GetActivePane()->GetTabBar()->GetSelectedTab());
 }
 
 void Explorerplusplus::OnSetLifespan()
@@ -1037,6 +1137,7 @@ void Explorerplusplus::OnSetLifespan()
 		m_appServices->GetLifespanModel(),
 		GetActivePane()->GetTabBar()->GetSelectedTab().GetShellBrowserImpl(), *path);
 	setLifespanDialog->ShowModalDialog();
+	UpdateDisplayWindow(GetActivePane()->GetTabBar()->GetSelectedTab());
 }
 
 void Explorerplusplus::OnCancelLifespan()
@@ -1050,6 +1151,7 @@ void Explorerplusplus::OnCancelLifespan()
 
 	m_appServices->GetLifespanModel()->RemoveLifespan(*path);
 	GetActivePane()->GetTabBar()->GetSelectedTab().GetShellBrowserImpl()->RefreshLifespanColumn();
+	UpdateDisplayWindow(GetActivePane()->GetTabBar()->GetSelectedTab());
 }
 
 std::optional<std::wstring> Explorerplusplus::MaybeGetFirstSelectedItemPath() const
