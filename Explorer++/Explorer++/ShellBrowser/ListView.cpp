@@ -1484,7 +1484,7 @@ void ShellBrowserImpl::AutoSizeColumns()
 	}
 }
 
-void ShellBrowserImpl::AutoFitNameColumn()
+void ShellBrowserImpl::AutoFitNameColumn(const std::vector<std::wstring> *names)
 {
 	int nameIndex = -1;
 	int index = 0;
@@ -1510,18 +1510,27 @@ void ShellBrowserImpl::AutoFitNameColumn()
 		return;
 	}
 
-	int width;
-	int minWidth = DpiCompatibility::GetInstance().ScaleValue(m_listView, DEFAULT_COLUMN_WIDTH);
+	// Measure the texts that are about to be inserted (or the current items when no pre-insert
+	// list is given) and set the width before the items are laid out. Changing the width after
+	// insertion desyncs the list-mode scroll origin (items keep a baked-in offset while the
+	// scrollbar resets), hiding the left columns.
+	HDC dc = GetDC(m_listView);
+	HFONT font = reinterpret_cast<HFONT>(SendMessage(m_listView, WM_GETFONT, 0, 0));
+	HFONT oldFont = reinterpret_cast<HFONT>(SelectObject(dc, font));
 
-	if (m_folderSettings.viewMode == ViewMode::List)
+	int maxTextWidth = 0;
+
+	if (names)
 	{
-		// LVSCW_AUTOSIZE is unreliable in list mode (it falls back to the current width when the
-		// items have not been painted yet), so measure the item texts directly.
-		HDC dc = GetDC(m_listView);
-		HFONT font = reinterpret_cast<HFONT>(SendMessage(m_listView, WM_GETFONT, 0, 0));
-		HFONT oldFont = reinterpret_cast<HFONT>(SelectObject(dc, font));
-
-		int maxTextWidth = 0;
+		for (const auto &name : *names)
+		{
+			RECT rc = { 0, 0, 0, 0 };
+			DrawText(dc, name.c_str(), -1, &rc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+			maxTextWidth = std::max(maxTextWidth, static_cast<int>(rc.right));
+		}
+	}
+	else
+	{
 		int numItems = GetNumItems();
 
 		for (int i = 0; i < numItems; i++)
@@ -1531,21 +1540,17 @@ void ShellBrowserImpl::AutoFitNameColumn()
 			DrawText(dc, name.c_str(), -1, &rc, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
 			maxTextWidth = std::max(maxTextWidth, static_cast<int>(rc.right));
 		}
-
-		SelectObject(dc, oldFont);
-		ReleaseDC(m_listView, dc);
-
-		auto &dpiCompatibility = DpiCompatibility::GetInstance();
-		UINT dpi = dpiCompatibility.GetDpiForWindow(m_listView);
-		int iconWidth = dpiCompatibility.GetSystemMetricsForDpi(SM_CXSMICON, dpi);
-
-		width = maxTextWidth + iconWidth + dpiCompatibility.ScaleValue(m_listView, 12);
 	}
-	else
-	{
-		ListView_SetColumnWidth(m_listView, nameIndex, LVSCW_AUTOSIZE);
-		width = ListView_GetColumnWidth(m_listView, nameIndex);
-	}
+
+	SelectObject(dc, oldFont);
+	ReleaseDC(m_listView, dc);
+
+	auto &dpiCompatibility = DpiCompatibility::GetInstance();
+	UINT dpi = dpiCompatibility.GetDpiForWindow(m_listView);
+	int iconWidth = dpiCompatibility.GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+
+	int width = maxTextWidth + iconWidth + dpiCompatibility.ScaleValue(m_listView, 12);
+	int minWidth = dpiCompatibility.ScaleValue(m_listView, DEFAULT_COLUMN_WIDTH);
 
 	if (width < minWidth)
 	{
@@ -1557,11 +1562,6 @@ void ShellBrowserImpl::AutoFitNameColumn()
 	// Persist into the column set so the fitted width survives view-mode switches and is saved
 	// with the tab.
 	(*m_pActiveColumns)[nameIndex].width = width;
-
-	// In list mode comctl32 does not re-flow the item columns when the column width changes;
-	// the layout keeps the width the columns were inserted with. Re-inserting the columns
-	// forces the layout to pick up the fitted width.
-	SetUpListViewColumns();
 }
 
 BOOL ShellBrowserImpl::OnListViewBeginLabelEdit(const NMLVDISPINFO *dispInfo)

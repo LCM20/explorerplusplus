@@ -29,10 +29,6 @@
 /* Sent when a folder size calculation has finished. */
 #define WM_APP_FOLDERSIZECOMPLETED WM_APP + 3
 
-/* Posted after a navigation commits so the name column auto-fit runs once the shell browser has
-inserted the items (the committed observer itself runs before that, due to at_front ordering). */
-#define WM_APP_AUTOFITNAMECOLUMN WM_APP + 4
-
 class AcceleratorManager;
 class AddressBar;
 class AppServices;

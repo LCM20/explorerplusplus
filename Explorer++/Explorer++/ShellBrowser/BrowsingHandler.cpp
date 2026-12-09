@@ -480,6 +480,18 @@ void ShellBrowserImpl::AddNavigationItems(const NavigationRequest *request,
 {
 	auto items = GetItemInformationFromPidls(request, itemPidls);
 
+	// Fit the name column before inserting so the layout starts with the fitted width; fitting
+	// after insertion desyncs the list-mode scroll origin.
+	std::vector<std::wstring> names;
+	names.reserve(items.size());
+
+	for (const auto &item : items)
+	{
+		names.push_back(item.displayName);
+	}
+
+	AutoFitNameColumn(&names);
+
 	for (auto &item : items)
 	{
 		AddItemInternal(-1, item, FALSE);

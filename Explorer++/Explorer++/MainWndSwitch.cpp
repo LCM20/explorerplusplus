@@ -66,18 +66,6 @@ LRESULT Explorerplusplus::WindowProcedure(HWND hwnd, UINT msg, WPARAM wParam, LP
 		OnDisplayWindowResized(wParam);
 		break;
 
-	case WM_APP_AUTOFITNAMECOLUMN:
-	{
-		auto *tab = GetActivePane()->GetTabBar()->MaybeGetTab(static_cast<int>(wParam));
-
-		if (tab)
-		{
-			tab->GetShellBrowserImpl()->AutoFitNameColumn();
-			UpdateLayout();
-		}
-	}
-	break;
-
 	case WM_APP_FOLDERSIZECOMPLETED:
 	{
 		DWFolderSizeCompletion *pDWFolderSizeCompletion = nullptr;
