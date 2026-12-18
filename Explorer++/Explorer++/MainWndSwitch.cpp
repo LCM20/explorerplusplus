@@ -594,6 +594,13 @@ LRESULT Explorerplusplus::HandleMenuOrToolbarButtonOrAccelerator(HWND hwnd, UINT
 		}
 		break;
 
+	case IDA_REGEXBAR:
+		if (m_regexEdit)
+		{
+			SetFocus(m_regexEdit);
+		}
+		break;
+
 	case IDA_COMBODROPDOWN:
 		if (m_config->showAddressBar.get())
 		{
